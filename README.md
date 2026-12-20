@@ -105,10 +105,11 @@ never simulates progress. A **Live Activity** switch in Settings turns it off.
   refreshing JobLift, or the activity has no UI. On a free Apple ID each
   extension normally registers its own App ID (10 per 7 days); SideStore's
   "Use Main Profile" option shares the main profile instead.
-- Updates are local to the app: they continue while the app runs, including its
-  background task during a job, and stop if iOS suspends the app. The stale date
-  marks the activity as out of date instead of pretending the encode is still
-  moving, and activities left behind by a killed process are ended on launch.
+- Updates are local to the app. The worker holds a silent audio loop while a
+  job is running or it is ready to accept one, so the encode and its Live
+  Activity keep going while the screen is locked or another app is open. The
+  stale date still marks the activity as out of date if iOS does stop the app,
+  and activities left behind by a killed process are ended on launch.
 - Push Notifications (`aps-environment`) are not available on free Apple IDs, so
   push updates from the PC are not part of this implementation.
 
@@ -243,6 +244,13 @@ or distributing it.
 
 ## Honest limitations
 
+- **Background execution is a silent audio session, not a video background mode.**
+  iOS has no background mode for video encoding. With "Keep rendering in the
+  background" on, the worker plays a silent loop (`UIBackgroundModes: audio`)
+  while a job is running or it is ready to accept one, which keeps the app
+  running with the screen locked. iOS can still suspend the app — Low Power Mode,
+  low battery, low storage, thermal pressure or memory pressure — and the worker
+  then releases the job back to the PC and reports the real interruption.
 - **Physical-device hardware encoding is not exercised by CI.** The simulator
   uses the host's media stack and may not expose a hardware encoder. A true
   end-to-end run needs the iPhone on the same LAN as the server; then use

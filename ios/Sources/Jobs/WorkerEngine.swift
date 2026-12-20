@@ -46,6 +46,7 @@ final class WorkerEngine: ObservableObject {
     private let settings: AppSettings
     private let environment: EnvironmentMonitor
     private let history: JobHistoryStore
+    private let backgroundKeeper = BackgroundKeeper()
 
     private var pollTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -174,6 +175,7 @@ final class WorkerEngine: ObservableObject {
         monitorTask?.cancel()
         jobTask?.cancel()
         endBackgroundTask()
+        backgroundKeeper.stop()
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -406,6 +408,7 @@ final class WorkerEngine: ObservableObject {
         )
         updateRunState()
         beginForegroundWork()
+        updateBackgroundWork()
 
         let runner = JobRunner(
             job: job,
@@ -607,6 +610,7 @@ final class WorkerEngine: ObservableObject {
         lastJobFinishedAt = Date()
         endBackgroundTaskIfJobDone()
         updateRunState()
+        updateBackgroundWork()
         Task { @MainActor [weak self] in await self?.refreshJobs() }
     }
 
@@ -671,6 +675,8 @@ final class WorkerEngine: ObservableObject {
                 }
             }
             UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake && currentJob != nil
+            updateBackgroundWork()
+            backgroundKeeper.ensureRunning()
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }
@@ -700,13 +706,30 @@ final class WorkerEngine: ObservableObject {
 
     func appDidEnterBackground() {
         isInBackground = true
+        updateBackgroundWork()
         guard currentJob != nil else { return }
+        // Fallback only: the silent audio loop normally keeps the app running,
+        // and the expiration handler then leaves the job alone.
         beginBackgroundTask()
     }
 
     func appWillEnterForeground() {
         isInBackground = false
+        updateBackgroundWork()
         endBackgroundTask()
+    }
+
+    /// Keeps this iPhone running in the background while a job is being
+    /// encoded or while the worker is ready to accept the next one.
+    private func updateBackgroundWork() {
+        let stayAwake = isInBackground
+            && settings.backgroundKeepAlive
+            && (currentJob != nil || canAcceptJobs)
+        if stayAwake {
+            backgroundKeeper.start()
+        } else {
+            backgroundKeeper.stop()
+        }
     }
 
     private func beginForegroundWork() {
@@ -736,7 +759,7 @@ final class WorkerEngine: ObservableObject {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "RenderNodeActiveJob") { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.currentJob != nil, self.cancelReason == nil {
+                if self.currentJob != nil, self.cancelReason == nil, !self.backgroundKeeper.isActive {
                     self.cancelReason = .background
                     self.jobTask?.cancel()
                 }

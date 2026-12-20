@@ -64,6 +64,11 @@ final class AppSettings: ObservableObject {
     @Published var liveActivityEnabled: Bool {
         didSet { persistLiveActivity() }
     }
+    /// Hold a silent audio background session so the worker keeps encoding
+    /// while the app is in the background.
+    @Published var backgroundKeepAlive: Bool {
+        didSet { persistBackgroundKeepAlive() }
+    }
 
     /// Called after any setting changes. WorkerEngine installs this hook.
     var onChange: (() -> Void)?
@@ -85,6 +90,7 @@ final class AppSettings: ObservableObject {
         autoAcceptJobs = AppSettings.readBool(store, Keys.autoAccept, default: true)
         appearance = AppearanceMode(rawValue: store.string(forKey: Keys.appearance) ?? "") ?? .dark
         liveActivityEnabled = AppSettings.readBool(store, Keys.liveActivity, default: true)
+        backgroundKeepAlive = AppSettings.readBool(store, Keys.backgroundKeepAlive, default: true)
         loading = false
     }
 
@@ -150,6 +156,11 @@ final class AppSettings: ObservableObject {
         UserDefaults.standard.set(liveActivityEnabled, forKey: Keys.liveActivity)
     }
 
+    private func persistBackgroundKeepAlive() {
+        guard !loading else { return }
+        UserDefaults.standard.set(backgroundKeepAlive, forKey: Keys.backgroundKeepAlive)
+    }
+
     private static func readBool(_ store: UserDefaults, _ key: String, default fallback: Bool) -> Bool {
         guard store.object(forKey: key) != nil else { return fallback }
         return store.bool(forKey: key)
@@ -166,5 +177,6 @@ final class AppSettings: ObservableObject {
         static let autoAccept = "rendernode.settings.autoAccept"
         static let appearance = "rendernode.settings.appearance"
         static let liveActivity = "rendernode.settings.liveActivity"
+        static let backgroundKeepAlive = "rendernode.settings.backgroundKeepAlive"
     }
 }

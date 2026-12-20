@@ -40,6 +40,11 @@ struct SettingsView: View {
                             isOn: $settings.keepScreenAwake
                         )
                         toggleRow(
+                            title: "Keep rendering in the background",
+                            detail: "Keeps this iPhone encoding while the screen is locked or another app is open. JobLift holds a silent audio loop to stay awake; iOS can still stop it under memory pressure.",
+                            isOn: $settings.backgroundKeepAlive
+                        )
+                        toggleRow(
                             title: "Live Activity",
                             detail: "Shows the active job on the Lock Screen and Dynamic Island while this iPhone runs it. The PC still schedules all work.",
                             isOn: $settings.liveActivityEnabled

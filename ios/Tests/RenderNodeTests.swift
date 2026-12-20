@@ -226,4 +226,36 @@ final class RenderNodeTests: XCTestCase {
         defaults.set(false, forKey: "rendernode.settings.liveActivity")
         XCTAssertFalse(AppSettings(defaults: defaults).liveActivityEnabled)
     }
+
+    @MainActor
+    func testBackgroundKeepAliveSettingReadsFromDefaults() {
+        let suiteName = "rendernode.tests.background.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Could not create a test defaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertTrue(AppSettings(defaults: defaults).backgroundKeepAlive)
+
+        defaults.set(false, forKey: "rendernode.settings.backgroundKeepAlive")
+        XCTAssertFalse(AppSettings(defaults: defaults).backgroundKeepAlive)
+    }
+
+    @MainActor
+    func testSilentWaveIsValidLoopableSilence() {
+        let wave = BackgroundKeeper.silentWave
+        XCTAssertEqual(String(data: wave.prefix(4), encoding: .ascii), "RIFF")
+        XCTAssertEqual(String(data: wave[8..<12], encoding: .ascii), "WAVE")
+        XCTAssertEqual(String(data: wave[12..<16], encoding: .ascii), "fmt ")
+        XCTAssertEqual(String(data: wave[36..<40], encoding: .ascii), "data")
+
+        let dataSize = UInt32(wave.count - 44)
+        XCTAssertGreaterThan(dataSize, 1_000)
+        let declaredData = wave[40..<44].enumerated().reduce(UInt32(0)) { value, pair in
+            value | UInt32(pair.element) << UInt32(pair.offset * 8)
+        }
+        XCTAssertEqual(declaredData, dataSize)
+        XCTAssertTrue(wave.dropFirst(44).allSatisfy { $0 == 0 })
+    }
 }

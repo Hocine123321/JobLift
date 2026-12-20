@@ -37,6 +37,7 @@
 		AA0000000000000000000028 /* JobLiftWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000030 /* JobLiftWidgetBundle.swift */; };
 		AA0000000000000000000029 /* JobActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000028 /* JobActivityAttributes.swift */; };
 		AA0000000000000000000030 /* JobLiftWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000031 /* JobLiftWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA0000000000000000000031 /* BackgroundKeeper.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000032 /* BackgroundKeeper.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -102,6 +103,7 @@
 		BB0000000000000000000029 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
 		BB0000000000000000000030 /* JobLiftWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobLiftWidgetBundle.swift; sourceTree = "<group>"; };
 		BB0000000000000000000031 /* JobLiftWidget.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = JobLiftWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000000000000000000032 /* BackgroundKeeper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundKeeper.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -202,6 +204,7 @@
 		112233445566778899000007 /* Jobs */ = {
 			isa = PBXGroup;
 			children = (
+				BB0000000000000000000032 /* BackgroundKeeper.swift */,
 				BB0000000000000000000018 /* JobRunner.swift */,
 				BB0000000000000000000019 /* WorkerEngine.swift */,
 				BB0000000000000000000020 /* JobHistoryStore.swift */,
@@ -401,6 +404,7 @@
 				AA0000000000000000000024 /* SettingsView.swift in Sources */,
 				AA0000000000000000000026 /* JobActivityAttributes.swift in Sources */,
 				AA0000000000000000000027 /* LiveActivityManager.swift in Sources */,
+				AA0000000000000000000031 /* BackgroundKeeper.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
