@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rendernode"
-version = "0.2.0"
+version = "0.3.0"
 description = "JobLift Render Node: PC-side master server and Python SDK for iPhone video-encoding workers"
 requires-python = ">=3.11"
 dependencies = [

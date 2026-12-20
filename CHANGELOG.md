@@ -4,6 +4,10 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
+_No unreleased changes._
+
+## [0.3.0] - 2026-12-20
+
 ### Fixed
 
 - JobLift keeps encoding in the background instead of releasing the job when iOS suspends the app: a silent audio loop (`UIBackgroundModes: audio`, "Keep rendering in the background" in Settings) holds the worker awake while a job runs or it is ready for one.
