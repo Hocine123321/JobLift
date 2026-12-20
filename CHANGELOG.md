@@ -4,9 +4,7 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
-### Added
-
-- Live Activity for the job this iPhone is running: Lock Screen and Dynamic Island views filled from the worker's real stage, timecode, percent, speed, ETA and thermal state, plus a Live Activity toggle in Settings.
+_No unreleased changes._
 
 ## [0.2.0] - 2026-12-20
 
@@ -14,6 +12,7 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 - Liquid Glass navigation styling and a day-mode appearance for the iOS app.
 - Automatic GitHub releases with the unsigned IPA and source archive on every push to `main`: each release moves one minor version (v0.2.0, v0.3.0, ...) with clean names and asset filenames, replacing the `build-*` prereleases.
+- Live Activity for the job this iPhone is running: Lock Screen and Dynamic Island views filled from the worker's real stage, timecode, percent, speed, ETA and thermal state, plus a Live Activity toggle in Settings.
 
 ### Fixed
 
