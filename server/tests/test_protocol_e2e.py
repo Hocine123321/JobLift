@@ -9,6 +9,8 @@ pipeline tests and the on-device acceptance run.
 
 from __future__ import annotations
 
+import threading
+
 import httpx
 
 from helpers import PROTOCOL_VERSION, HttpFakeWorker, make_mp4, sha256_bytes
@@ -102,12 +104,19 @@ def test_two_workers_only_one_job_at_a_time(live_server, tmp_path):
                     json={"name": "w", "protocol_version": PROTOCOL_VERSION, "availability": "idle"},
                     headers={"Authorization": f"Bearer {paired['token']}"},
                 ).raise_for_status()
+        claim_barrier = threading.Barrier(2)
+        for paired in workers:
+            fakes.append(
+                HttpFakeWorker(
+                    url,
+                    {"token": paired["token"], "worker_id": paired["worker_id"]},
+                    claim_barrier=claim_barrier,
+                ).start()
+            )
         source = tmp_path / "sample.mp4"
         source.write_bytes(make_mp4(duration=1.0))
         first = client.submit(input_file=source, codec="h264", resolution="720p")
         second = client.submit(input_file=source, codec="h264", resolution="720p")
-        for paired in workers:
-            fakes.append(HttpFakeWorker(url, {"token": paired["token"], "worker_id": paired["worker_id"]}).start())
         done_first = client.wait(first.id, timeout=30)
         done_second = client.wait(second.id, timeout=30)
         assert done_first.worker_id != done_second.worker_id

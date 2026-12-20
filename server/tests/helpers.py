@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import struct
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -237,10 +238,18 @@ def wait_until(predicate, timeout: float = 5.0, interval: float = 0.05):
 class HttpFakeWorker:
     """Runs the worker protocol over real HTTP in a background thread (for SDK tests)."""
 
-    def __init__(self, base_url: str, worker: dict[str, Any], *, fail_with: tuple[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        worker: dict[str, Any],
+        *,
+        fail_with: tuple[str, str] | None = None,
+        claim_barrier: threading.Barrier | None = None,
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {worker['token']}"}
         self.fail_with = fail_with
+        self.claim_barrier = claim_barrier
         self.stop = False
         self.thread = None
         self.ready = None
@@ -307,6 +316,8 @@ class HttpFakeWorker:
                         headers=lease,
                     )
                     continue
+                if self.claim_barrier is not None:
+                    self.claim_barrier.wait(timeout=10.0)
                 http.post(f"/api/jobs/{job_id}/ack", headers=lease)
                 http.post(
                     f"/api/jobs/{job_id}/progress",
