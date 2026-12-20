@@ -209,32 +209,35 @@ unsigned IPA artifact. It also checks that the shared version metadata is in syn
 
 ## Versioning and GitHub Releases
 
-[`VERSION`](VERSION) is the canonical stable SemVer version (`MAJOR.MINOR.PATCH`).
-For a version bump, add release notes under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md),
-then run the helper from the repository root. It increments the chosen SemVer
-component, moves those notes into a dated version section, and synchronizes the
-Python package/server and Xcode app metadata in one step:
+Every push to `main` publishes one release and moves the version up by one minor
+step: `v0.2.0`, `v0.3.0`, `v0.4.0`, and so on. Release names and asset
+filenames carry only the version, never a build suffix.
+
+The release workflow:
+
+1. Computes the next version from the newest published release and `VERSION`
+   with [`scripts/release.py`](scripts/release.py). It never goes below
+   `VERSION` and never reuses a published version.
+2. Promotes the `[Unreleased]` notes from [`CHANGELOG.md`](CHANGELOG.md) into the
+   new dated section. When none were written, notes are generated from the commits
+   since the previous release.
+3. Commits the new `VERSION`, changelog and metadata as
+   `Release vX.Y.0 [skip ci]`.
+4. Runs the server tests and iOS simulator tests, builds the unsigned device app,
+   and packages `JobLift-X.Y.0-unsigned.ipa` and `RenderNode-X.Y.0-source.zip`.
+5. Tags `vX.Y.0`, publishes `RenderNode / JobLift vX.Y.0`, and removes the old
+   `build-*` prereleases.
+
+[`VERSION`](VERSION) stays the canonical stable SemVer version (`MAJOR.MINOR.PATCH`),
+and CI checks that `VERSION`, the newest dated changelog section, the Python
+package/server and every Xcode `MARKETING_VERSION` agree. To prepare a version by
+hand, add notes under `[Unreleased]` and run the helper from the repository root:
 
 ```bash
-python scripts/version.py --bump minor  # 0.1.0 -> 0.2.0
-# or --bump patch / --bump major
+python scripts/version.py --bump minor  # 0.2.0 -> 0.3.0
 ```
 
-CI checks that `VERSION`, the newest dated changelog section, Python metadata, and
-Xcode `MARKETING_VERSION` all agree. The iOS build automatically uses that
-marketing version and the GitHub Actions run number as its build number. Every
-push to `main` publishes a uniquely tagged prerelease whose asset names include
-the version and run number. For a stable release, tag the versioned commit with
-the exact matching version:
-
-```bash
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-Stable releases are created by pushing a matching `v*` SemVer tag; for example,
-`v0.2.0` must match `VERSION=0.2.0` and the latest dated changelog section. The
-IPA is **unsigned**; signing certificates and provisioning profiles are not
+The IPA is **unsigned**; signing certificates and provisioning profiles are not
 stored in this repository, so sign it with your own Apple team before installing
 or distributing it.
 

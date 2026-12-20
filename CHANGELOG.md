@@ -13,7 +13,7 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 ### Added
 
 - Liquid Glass navigation styling and a day-mode appearance for the iOS app.
-- Automatic GitHub prereleases with the unsigned IPA and source archive on pushes to `main`.
+- Automatic GitHub releases with the unsigned IPA and source archive on every push to `main`: each release moves one minor version (v0.2.0, v0.3.0, ...) with clean names and asset filenames, replacing the `build-*` prereleases.
 
 ### Fixed
 
