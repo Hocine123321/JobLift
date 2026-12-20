@@ -4,6 +4,10 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
+_No unreleased changes._
+
+## [0.5.0] - 2026-12-20
+
 ### Added
 
 - Web job kinds on the PC server, iPhone worker and Python SDK: `web_shot` (WKWebView screenshot as PNG/JPEG, viewport or full page, scale 1–3), `serve` (serve an uploaded site `.zip` from the iPhone over LAN HTTP and report `served_url`, returning an access log JSON) and `view` (browse a page on the phone, tap Capture for screenshots and Done to upload a ZIP with `manifest.json` and `shots/NNN.png`).
