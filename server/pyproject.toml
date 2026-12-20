@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rendernode"
+version = "0.1.0"
+description = "JobLift Render Node: PC-side master server and Python SDK for iPhone video-encoding workers"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "uvicorn>=0.30,<1.0",
+    "pydantic>=2.7,<3.0",
+    "zeroconf>=0.132",
+    "httpx>=0.27,<1.0",
+]
+
+[project.scripts]
+rendernode = "rendernode.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["rendernode*"]

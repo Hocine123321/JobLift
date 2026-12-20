@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    paths: ["server/**", "ios/**", ".github/workflows/ci.yml"]
+  pull_request:
+    paths: ["server/**", "ios/**", ".github/workflows/ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    name: Server tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.11", "3.12"]
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install test dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Run tests
+        run: python -m pytest -q
+
+  ios:
+    name: iOS simulator tests and unsigned device build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Select an available iPhone simulator
+        id: simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVICE_ID="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; data=json.load(sys.stdin); devices=[d for group in data["devices"].values() for d in group if d.get("isAvailable") and d.get("name", "").startswith("iPhone")]; print(devices[0]["udid"] if devices else "")')"
+          if [[ -z "$DEVICE_ID" ]]; then
+            echo "No available iPhone simulator was found on this Xcode runner." >&2
+            exit 1
+          fi
+          echo "id=$DEVICE_ID" >> "$GITHUB_OUTPUT"
+      - name: Test on iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project ios/RenderNode.xcodeproj \
+            -scheme RenderNode \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.id }}" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Build for device (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ios/RenderNode.xcodeproj \
+            -scheme RenderNode \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY= \
+            CODE_SIGNING_REQUIRED=NO
+      - name: Package unsigned device app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/DerivedData-device/Build/Products/Release-iphoneos/RenderNode.app"
+          test -d "$APP"
+          mkdir -p build/ipa/Payload
+          ditto "$APP" build/ipa/Payload/RenderNode.app
+          (cd build/ipa && /usr/bin/zip -qry ../JobLift-unsigned.ipa Payload)
+          test -s build/JobLift-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JobLift-unsigned-ipa
+          path: build/JobLift-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

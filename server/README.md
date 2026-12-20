@@ -1,0 +1,254 @@
+# RenderNode PC server
+
+The PC is the master. This package runs the local HTTP API that owns pairing,
+the job queue, leases, input files and verified outputs, and provides the
+Python SDK that AI agents use to delegate encoding to an iPhone running JobLift.
+
+## Install
+
+Requires Python 3.11+ on Linux, Windows or macOS.
+
+```bash
+cd server
+python -m venv .venv
+# Windows: .venv\Scripts\activate   macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt      # runtime
+pip install -r requirements-dev.txt  # runtime + pytest
+```
+
+## Run
+
+```bash
+python -m rendernode serve
+```
+
+On first start the server creates `~/.rendernode` (override with `--data-dir`
+or `RENDERNODE_DATA_DIR`) containing:
+
+- `rendernode.sqlite3` - workers, jobs, leases, upload sessions
+- `api_token` - the agent API token (also printed once on start; `python -m rendernode token` prints it again)
+- `uploads/`, `outputs/`, `tmp/`
+
+It listens on `0.0.0.0:8765` by default and advertises `_rendernode._tcp.local.`
+via Bonjour so the iPhone app can find it. Nothing opens a public tunnel or
+router port. Restrict it further with `--host 192.168.1.20` (a specific LAN
+address) or `--no-mdns`.
+
+Useful options and environment variables:
+
+| CLI | Environment | Default | Meaning |
+| --- | --- | --- | --- |
+| `--host` | `RENDERNODE_HOST` | `0.0.0.0` | bind address |
+| `--port` | `RENDERNODE_PORT` | `8765` | TCP port |
+| `--name` | `RENDERNODE_SERVER_NAME` | `RenderNode on <host>` | Bonjour / display name |
+| `--no-mdns` | `RENDERNODE_MDNS=0` | enabled | disable Bonjour |
+| `--allow-local-input` | `RENDERNODE_ALLOW_LOCAL_INPUT=1` | disabled | allow jobs that reference a file on the PC instead of an upload |
+| `--input-root DIR` | `RENDERNODE_INPUT_ROOTS` (`os.pathsep`-separated) | none | directories local inputs may come from |
+| | `RENDERNODE_LEASE_SECONDS` | `60` | job lease length; expired leases requeue |
+| | `RENDERNODE_OUTPUT_RETENTION_SECONDS` | `604800` | delete stored outputs after 7 days (0 keeps them) |
+| `--data-dir` | `RENDERNODE_DATA_DIR` | `~/.rendernode` | state directory |
+| | `RENDERNODE_API_TOKEN` | generated | agent API token (>= 16 chars) |
+
+Other commands: `python -m rendernode pair [--ttl 600]` prints a pairing code,
+`python -m rendernode status` prints workers and recent jobs,
+`python -m rendernode token` prints the agent token.
+
+## Pair an iPhone
+
+1. Start the server on the PC. It prints its LAN URL(s), e.g. `http://192.168.1.20:8765`.
+2. Run `python -m rendernode pair`. It prints a six-digit code valid for 10 minutes.
+3. In JobLift open **Connection**, pick the discovered server (or enter the IP),
+   type the code and tap **Pair**. The app stores the worker token in the Keychain.
+
+Pairing codes are single use, accepted only from private/loopback addresses and
+rate limited per IP. The server stores only the SHA-256 of the worker token.
+A worker can be revoked by deleting its row: `sqlite3 ~/.rendernode/rendernode.sqlite3 "DELETE FROM workers WHERE id='...'"`.
+
+## Authentication
+
+- **Workers** send `Authorization: Bearer <worker token>` on every call. The
+  leased job also needs `X-Lease-Token: <lease token>` on `ack`, `progress`,
+  `fail`, `release`, `input`, `output` and `complete` calls.
+- **Agents** send `Authorization: Bearer <api token>` when not calling from the
+  server machine itself (loopback without a token is trusted as the local agent).
+
+## HTTP API
+
+All JSON unless noted. Errors use `{"error": {"code": "...", "message": "...", "details": ...}}`.
+
+Server and pairing:
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/health` | none | liveness and protocol version |
+| POST | `/api/pair/codes` | agent | create a pairing code (`{}` or `{"ttl_seconds": 600}`) |
+| POST | `/api/pair/complete` | none (LAN only) | `{code, worker_name, model, os_version, app_version, protocol_version}` -> `{worker_id, token, server}` |
+| GET | `/api/server/info` | none | name, id, protocol, chunk size |
+
+Workers:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/workers/register` | register/refresh name, capabilities, thermal state, battery, availability |
+| POST | `/api/workers/heartbeat` | presence + lease renewal; returns `lease: {lease_valid, cancel_requested, lease_expires_at, state}` |
+| GET | `/api/workers/status` | all workers with online/availability and an `available` count |
+
+Worker job flow:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/jobs/next` | `{"wait_seconds": 0..30}` long-polls; `200` job payload with `lease_token`, or `204` |
+| POST | `/api/jobs/{id}/ack` | confirm the lease; response repeats the job and `cancel_requested` |
+| POST | `/api/jobs/{id}/progress` | `{progress, stage, stage_progress, encoded_seconds?, total_seconds?, speed?, eta_seconds?, uploaded_bytes?, output_bytes?}` |
+| POST | `/api/jobs/{id}/release` | give the job back for another time around (no attempt consumed) |
+| POST | `/api/jobs/{id}/fail` | `{code, message, retryable}`; retryable jobs requeue with backoff until `max_attempts` |
+| GET | `/api/jobs/{id}/input` | raw input bytes; supports a single HTTP `Range` |
+| POST | `/api/jobs/{id}/output` | `{filename, size_bytes, sha256, restart?}` -> chunk layout; returns the existing upload if it matches (resume) |
+| GET | `/api/jobs/{id}/output/{upload_id}` | upload status with `missing_ranges` |
+| PUT | `/api/jobs/{id}/output/{upload_id}/chunks/{index}` | raw bytes of one chunk (any order, re-send is idempotent) |
+| POST | `/api/jobs/{id}/output/{upload_id}/finalize` | verify size, SHA-256 and MP4 structure |
+| POST | `/api/jobs/{id}/complete` | `{output_upload_id}`; finalises if needed and marks the job completed |
+
+Agent API:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/uploads/inputs` | `{filename, size_bytes, sha256}` -> chunk layout |
+| PUT | `/api/uploads/{upload_id}/chunks/{index}` | raw chunk bytes |
+| POST | `/api/uploads/{upload_id}/finalize` | verify checksum and MP4; required before a job |
+| GET | `/api/uploads/{upload_id}` | upload status / `missing_ranges` |
+| POST | `/api/jobs` | create a job (see below) |
+| GET | `/api/jobs` | `?state=queued,processing&worker_id=&limit=` |
+| GET | `/api/jobs/{id}` | job status |
+| GET | `/api/jobs/{id}/wait?timeout=30` | long-poll until terminal state or timeout |
+| POST | `/api/jobs/{id}/cancel` | cancel; active workers see `cancel_requested` |
+| POST | `/api/jobs/{id}/retry` | new queued job with `retry_of` |
+| DELETE | `/api/jobs/{id}` | delete a finished job and its output |
+| GET | `/api/jobs/{id}/output` | completed output bytes, supports `Range`; `409` if not completed, `410` if expired |
+
+### Job specification
+
+```json
+{
+  "input_upload_id": "…",
+  "job_type": "transcode",
+  "codec": "hevc",
+  "resolution": "1080p",
+  "fps": "source",
+  "quality": "high",
+  "video_bitrate_kbps": null,
+  "audio": {"mode": "aac", "bitrate_kbps": 192, "channels": 2},
+  "priority": 0,
+  "metadata": {"prompt": "episode 3"},
+  "require_hardware": false,
+  "allow_upscale": false,
+  "max_attempts": 2,
+  "output_name": "episode-3.mp4"
+}
+```
+
+- `input_upload_id` **or** `input_path` (only with `--allow-local-input`, inside the allowed roots).
+- `job_type`: `transcode`, `h264`, `hevc`, `resize`, `bitrate`, `mux`, `compress`.
+- `codec`: `h264`, `hevc` (encoded) or `copy` (remux only: requires `resolution: "source"`, `fps: "source"` and no quality/bitrate).
+- `resolution`: `source`, `480p`, `720p`, `1080p`, `1440p`, `2160p` or even `WxH` (fits the target box, keeps aspect).
+- `fps`: `source` or 1-120 (frames are duplicated/dropped to conform).
+- `quality`: `low`, `medium`, `high` (bitrate targets; default `medium` when no bitrate given) or `video_bitrate_kbps` (100-300000).
+- `audio.mode`: `aac` (with bitrate/channels), `copy` (stream copy when the input codec is AAC, otherwise AAC re-encode) or `none`.
+- `priority`: 0-10, higher goes first, FIFO within the same priority.
+- `metadata`: free-form JSON object (< 16 KiB), returned to the worker and preserved.
+
+Quality presets are bitrate targets computed on the worker from the output
+pixel count and frame rate (`low` 1.5 bps/pixel, `medium` 3, `high` 6, at 30 fps
+reference, scaled by fps, clamped to sane limits). AVFoundation does not expose
+constant-quality/CRF encoding for video.
+
+## Job states
+
+```
+queued -> claimed -> processing -> uploading -> completed
+   ^          |                         |
+   +----------+ (release, retryable fail, expired lease)
+failed / canceled are terminal
+```
+
+Every active state is tied to a lease (`lease_expires_at`). A background
+sweeper requeues expired leases (with backoff), cancels jobs whose cancel was
+requested, fails jobs that used all attempts with `WORKER_LOST`, and removes
+stale uploads and expired outputs. Updates from an old lease are rejected with
+`410 LEASE_LOST` / `LEASE_EXPIRED`.
+
+## Python SDK
+
+```python
+from rendernode import RenderNodeClient
+
+client = RenderNodeClient("http://192.168.1.100:8765")   # token from RENDERNODE_API_TOKEN when remote
+job = client.submit(
+    input_file="video.mp4",          # hashed and uploaded in chunks (resumable server side)
+    codec="hevc",
+    resolution="1080p",
+    quality="high",
+)
+result = client.wait(job.id)         # downloads and verifies the output
+print(result.output_file)
+```
+
+Other methods: `health()`, `workers()`, `available_worker()`,
+`has_available_worker()`, `wait_for_worker(timeout)`, `get_job(id)`,
+`list_jobs(states=...)`, `cancel(id)`, `retry(id)`, `delete_job(id)`,
+`fetch(id, dest=...)`, `upload_input(path)`.
+
+Delegation with a local fallback:
+
+```python
+result = client.process_or_fallback(
+    "video.mp4",
+    fallback=lambda src, **opts: my_local_encoder(src, opts),
+    worker_wait=30,                  # seconds to wait for an idle iPhone
+    codec="hevc", resolution="1080p", quality="high",
+)
+if result.worker:
+    print("encoded on iPhone", result.worker_id, "->", result.output_file)
+else:
+    print("encoded locally after", result.reason, "->", result.output_file)
+```
+
+`wait` raises `RenderNodeJobError` for failed/canceled jobs and
+`RenderNodeTimeoutError` if the timeout passes first; a job is never reported
+as successful unless the server marked it `completed` and the downloaded bytes
+match the declared size and SHA-256.
+
+## Agent integration without the SDK
+
+Any language can use the HTTP API. Typical agent loop:
+
+1. `GET /api/workers/status` - if `summary.available > 0`, delegate.
+2. `POST /api/uploads/inputs`, `PUT` chunks, `POST .../finalize`.
+3. `POST /api/jobs`, then `GET /api/jobs/{id}/wait?timeout=30` until terminal.
+4. On `completed`: `GET /api/jobs/{id}/output`. Otherwise read `error` and run
+   the local encoder as a fallback.
+
+`examples/node_agent.mjs` is a dependency-free Node.js implementation.
+
+## Tests
+
+```bash
+cd server
+python -m pytest -q
+```
+
+The suite covers pairing/auth, queueing and priority, leases and fencing,
+progress, cancel/retry/requeue, resumable uploads, checksum and MP4 validation,
+range downloads, retention, and the SDK against a real uvicorn server.
+
+## Security notes
+
+- LAN only by default; pairing refuses non-private client addresses.
+- Worker tokens are random (48 bytes urlsafe), stored hashed; agent token is
+  stored in the data dir with 0600 permissions.
+- No endpoint executes shell commands or accepts arbitrary paths: inputs are
+  uploads or files inside `--input-root`; upload names are sanitised; uploads and
+  outputs are stored under server-generated names.
+- Bearer tokens are not logged; uploads are validated before use.
+- Traffic is plain HTTP on the LAN (no TLS); do not expose the port to the
+  internet.
