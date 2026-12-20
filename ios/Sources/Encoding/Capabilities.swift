@@ -156,7 +156,7 @@ enum CapabilitiesService {
     }
 
     static func appVersion() -> String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
     }
 
     static func deviceModelIdentifier() -> String {

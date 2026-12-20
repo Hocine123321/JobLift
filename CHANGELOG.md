@@ -4,6 +4,10 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
+_No unreleased changes._
+
+## [0.4.0] - 2026-12-20
+
 ### Changed
 
 - JobLift now runs a foreground-started job as an iOS 26 continued-processing task (`BGContinuedProcessingTask`, `UIBackgroundModes: processing`): iOS keeps the encode running in the background and shows its own Lock Screen progress with a cancel button. The silent audio loop stays as the fallback for jobs claimed while the app is already in the background and for waiting for work.
