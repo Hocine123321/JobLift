@@ -1,6 +1,32 @@
 import Foundation
 import SwiftUI
 
+/// How JobLift picks its palette. Automatic follows the iPhone's appearance
+/// setting, Day forces the light paper palette, Dark keeps the console look.
+enum AppearanceMode: String, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .system: return "Automatic"
+        case .light: return "Day"
+        case .dark: return "Dark"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 /// User-tunable worker policy. Every change is persisted immediately and tells
 /// the worker engine to re-register its capabilities with the PC.
 @MainActor
@@ -29,6 +55,11 @@ final class AppSettings: ObservableObject {
     @Published var autoAcceptJobs: Bool {
         didSet { persistAndNotify() }
     }
+    /// Appearance is a local display choice, so it is persisted without
+    /// re-registering worker capabilities with the PC.
+    @Published var appearance: AppearanceMode {
+        didSet { persistAppearance() }
+    }
 
     /// Called after any setting changes. WorkerEngine installs this hook.
     var onChange: (() -> Void)?
@@ -48,6 +79,7 @@ final class AppSettings: ObservableObject {
         wifiOnlyTransfer = AppSettings.readBool(store, Keys.wifiOnly, default: true)
         keepScreenAwake = AppSettings.readBool(store, Keys.keepAwake, default: true)
         autoAcceptJobs = AppSettings.readBool(store, Keys.autoAccept, default: true)
+        appearance = AppearanceMode(rawValue: store.string(forKey: Keys.appearance) ?? "") ?? .dark
         loading = false
     }
 
@@ -103,6 +135,11 @@ final class AppSettings: ObservableObject {
         onChange?()
     }
 
+    private func persistAppearance() {
+        guard !loading else { return }
+        UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
+    }
+
     private static func readBool(_ store: UserDefaults, _ key: String, default fallback: Bool) -> Bool {
         guard store.object(forKey: key) != nil else { return fallback }
         return store.bool(forKey: key)
@@ -117,5 +154,6 @@ final class AppSettings: ObservableObject {
         static let wifiOnly = "rendernode.settings.wifiOnly"
         static let keepAwake = "rendernode.settings.keepAwake"
         static let autoAccept = "rendernode.settings.autoAccept"
+        static let appearance = "rendernode.settings.appearance"
     }
 }

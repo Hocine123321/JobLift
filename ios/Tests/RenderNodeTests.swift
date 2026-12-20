@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 import CoreGraphics
 @testable import RenderNode
 
@@ -127,5 +128,34 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertEqual(Format.speed(2.345), "2.35x")
         XCTAssertEqual(Format.eta(45), "45s")
         XCTAssertEqual(Format.eta(125), "2m 05s")
+    }
+
+    @MainActor
+    func testAppearanceModes() {
+        XCTAssertNil(AppearanceMode.system.colorScheme)
+        XCTAssertEqual(AppearanceMode.light.colorScheme, .light)
+        XCTAssertEqual(AppearanceMode.dark.colorScheme, .dark)
+        XCTAssertEqual(AppearanceMode.allCases.map(\.label), ["Automatic", "Day", "Dark"])
+    }
+
+    @MainActor
+    func testAppearanceReadsFromDefaults() {
+        let suiteName = "rendernode.tests.appearance.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Could not create a test defaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(AppSettings(defaults: defaults).appearance, .dark)
+
+        defaults.set(AppearanceMode.light.rawValue, forKey: "rendernode.settings.appearance")
+        XCTAssertEqual(AppSettings(defaults: defaults).appearance, .light)
+
+        defaults.set(AppearanceMode.system.rawValue, forKey: "rendernode.settings.appearance")
+        XCTAssertEqual(AppSettings(defaults: defaults).appearance, .system)
+
+        defaults.set("unsupported", forKey: "rendernode.settings.appearance")
+        XCTAssertEqual(AppSettings(defaults: defaults).appearance, .dark)
     }
 }

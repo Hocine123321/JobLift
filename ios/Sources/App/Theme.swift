@@ -1,35 +1,56 @@
 import SwiftUI
 import Dispatch
+import UIKit
 
 /// Visual system for JobLift.
 ///
 /// Direction: a quiet broadcast-engineering console, not a SaaS dashboard.
-/// Charcoal surfaces, one phosphor-green live signal, SF Pro for language and
-/// SF Mono only for actual machine data (timecode, byte counts, IDs). The
-/// memorable element is the render timecode + stage rail on the dashboard.
+/// Charcoal surfaces in Dark, cool paper surfaces in Day, one phosphor-green
+/// live signal, SF Pro for language and SF Mono only for actual machine data
+/// (timecode, byte counts, IDs). The memorable element is the render timecode
+/// + stage rail on the dashboard.
+///
+/// Every palette token resolves through the trait collection, so the
+/// Automatic, Day and Dark appearance choices re-color the whole app at once.
 enum Theme {
-    static let background = Color(hex: 0x070809)
-    static let surface = Color(hex: 0x101316)
-    static let surfaceRaised = Color(hex: 0x161B1F)
-    static let surfaceQuiet = Color(hex: 0x0C0F11)
-    static let border = Color(hex: 0x242A2F)
-    static let borderStrong = Color(hex: 0x333B42)
+    static let background = adaptive(dark: 0x070809, light: 0xF2F4F3)
+    static let surface = adaptive(dark: 0x101316, light: 0xFFFFFF)
+    static let surfaceRaised = adaptive(dark: 0x161B1F, light: 0xE8ECEA)
+    static let surfaceQuiet = adaptive(dark: 0x0C0F11, light: 0xECEFED)
+    static let border = adaptive(dark: 0x242A2F, light: 0xD9DEDB)
+    static let borderStrong = adaptive(dark: 0x333B42, light: 0xC1C9C4)
 
-    static let accent = Color(hex: 0x63E6A4)
-    static let accentDim = Color(hex: 0x1D6A4B)
-    static let accentWash = Color(hex: 0x0D2A1F)
+    static let accent = adaptive(dark: 0x63E6A4, light: 0x0B7A50)
+    static let accentDim = adaptive(dark: 0x1D6A4B, light: 0x7FC9A8)
+    static let accentWash = adaptive(dark: 0x0D2A1F, light: 0xE1F3EA)
+    /// Text and symbols drawn on top of `accent`.
+    static let onAccent = adaptive(dark: 0x070809, light: 0xFFFFFF)
 
-    static let textPrimary = Color(hex: 0xE9EDEB)
-    static let textSecondary = Color(hex: 0x9CA6AB)
-    static let textTertiary = Color(hex: 0x7B868D)
+    static let textPrimary = adaptive(dark: 0xE9EDEB, light: 0x101512)
+    static let textSecondary = adaptive(dark: 0x9CA6AB, light: 0x4B554F)
+    static let textTertiary = adaptive(dark: 0x7B868D, light: 0x69736D)
 
-    static let warning = Color(hex: 0xE7B65D)
-    static let danger = Color(hex: 0xF07C78)
-    static let info = Color(hex: 0x7DB6E8)
+    static let warning = adaptive(dark: 0xE7B65D, light: 0x8A5B03)
+    static let danger = adaptive(dark: 0xF07C78, light: 0xB63834)
+    static let info = adaptive(dark: 0x7DB6E8, light: 0x1D659E)
+
+    /// Shadow under the one raised panel. Softer in Day, where a heavy black
+    /// drop shadow would read as grime.
+    static let panelShadow = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0, alpha: 0.28)
+            : UIColor(white: 0, alpha: 0.10)
+    })
 
     static let cornerLarge: CGFloat = 20
     static let cornerMedium: CGFloat = 14
     static let cornerSmall: CGFloat = 10
+
+    private static func adaptive(dark: UInt32, light: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            traits.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light)
+        })
+    }
 
     static func sans(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .default)
@@ -44,14 +65,13 @@ enum Theme {
     }
 }
 
-extension Color {
-    init(hex: UInt32) {
+private extension UIColor {
+    convenience init(hex: UInt32) {
         self.init(
-            .sRGB,
-            red: Double((hex >> 16) & 0xFF) / 255.0,
-            green: Double((hex >> 8) & 0xFF) / 255.0,
-            blue: Double(hex & 0xFF) / 255.0,
-            opacity: 1.0
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: 1.0
         )
     }
 }
@@ -109,7 +129,7 @@ struct PrimaryPanel<Content: View>: View {
                 RoundedRectangle(cornerRadius: Theme.cornerLarge, style: .continuous)
                     .stroke(Theme.borderStrong, lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.28), radius: 18, x: 0, y: 10)
+            .shadow(color: Theme.panelShadow, radius: 18, x: 0, y: 10)
     }
 }
 
@@ -187,11 +207,11 @@ struct StatusPill: View {
     var body: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(filled ? Theme.background : color)
+                .fill(filled ? Theme.onAccent : color)
                 .frame(width: 5, height: 5)
             Text(text)
                 .font(Theme.sans(11, weight: .medium))
-                .foregroundStyle(filled ? Theme.background : color)
+                .foregroundStyle(filled ? Theme.onAccent : color)
                 .lineLimit(1)
         }
         .padding(.horizontal, 9)
@@ -527,7 +547,7 @@ struct PrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.sans(14, weight: .semibold))
-            .foregroundStyle(Theme.background)
+            .foregroundStyle(Theme.onAccent)
             .frame(maxWidth: .infinity, minHeight: 46)
             .padding(.vertical, 2)
             .background(destructive ? Theme.danger : Theme.accent)

@@ -13,6 +13,13 @@ struct ConnectionView: View {
     @State private var showForgetAlert = false
     @State private var nameSaved = false
 
+    private enum Field: Hashable {
+        case address
+        case code
+    }
+
+    @FocusState private var focusedField: Field?
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -40,6 +47,13 @@ struct ConnectionView: View {
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .toolbar(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedField = nil }
+                }
+            }
+            .sensoryFeedback(.success, trigger: connection.isPaired)
             .onAppear {
                 address = connection.baseURL?.absoluteString ?? address
                 workerName = connection.workerName
@@ -232,6 +246,9 @@ struct ConnectionView: View {
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .address)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .code }
                     .padding(13)
                     .background(Theme.surface)
                     .overlay(
@@ -253,6 +270,7 @@ struct ConnectionView: View {
                     .tracking(7)
                     .foregroundStyle(Theme.textPrimary)
                     .keyboardType(.numberPad)
+                    .focused($focusedField, equals: .code)
                     .padding(13)
                     .background(Theme.surface)
                     .overlay(
@@ -268,7 +286,7 @@ struct ConnectionView: View {
                 pair()
             } label: {
                 if connection.isPairing {
-                    ProgressView().tint(Theme.background)
+                    ProgressView().tint(Theme.onAccent)
                 } else {
                     Label("Pair with computer", systemImage: "link")
                 }
@@ -311,6 +329,7 @@ struct ConnectionView: View {
             let ok = await connection.pair(address: url, code: code, workerName: workerName)
             if ok {
                 code = ""
+                focusedField = nil
                 message = "Paired. Waiting for the worker to register."
                 address = url.absoluteString
                 engine.reconnectNow()

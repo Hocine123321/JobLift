@@ -4,6 +4,7 @@ struct JobsView: View {
     @EnvironmentObject private var engine: WorkerEngine
     @EnvironmentObject private var history: JobHistoryStore
     @EnvironmentObject private var connection: ConnectionManager
+    @EnvironmentObject private var settings: AppSettings
 
     private enum Filter: String, CaseIterable, Identifiable {
         case all = "All"
@@ -26,13 +27,21 @@ struct JobsView: View {
                         Button {
                             Task { await refresh() }
                         } label: {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14, weight: .medium))
-                                .foregroundStyle(Theme.textSecondary)
-                                .frame(width: 44, height: 44)
-                                .background(Theme.surface)
-                                .overlay(Circle().stroke(Theme.border, lineWidth: 1))
-                                .clipShape(Circle())
+                            Group {
+                                if refreshing {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .tint(Theme.textSecondary)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(Theme.textSecondary)
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .background(Theme.surface)
+                            .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                            .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .disabled(refreshing || !connection.isPaired)
@@ -58,6 +67,9 @@ struct JobsView: View {
                 JobDetailView(job: job)
                     .environmentObject(engine)
                     .environmentObject(connection)
+                    .preferredColorScheme(settings.appearance.colorScheme)
+                    .presentationDragIndicator(.visible)
+                    .presentationBackground(Theme.background)
             }
         }
     }
@@ -170,8 +182,17 @@ struct JobsView: View {
         let historyOnly = history.records.filter { record in
             !engine.jobs.contains(where: { $0.id == record.jobId })
         }
+        let matchingServer = serverTerminal.filter { matchesTerminal($0.state) }
+        let matchingHistory = historyOnly.filter { matchesTerminal($0.state) }
 
         VStack(alignment: .leading, spacing: 20) {
+            if filter == .active, otherActive.isEmpty {
+                EmptyState(
+                    symbol: "dot.radiowaves.left.and.right",
+                    title: "Nothing is encoding",
+                    message: "A job claimed by this iPhone appears here while it is receiving, encoding, or uploading."
+                )
+            }
             if (filter == .all || filter == .active), !otherActive.isEmpty {
                 listSection("Active elsewhere") {
                     ForEach(otherActive) { job in
@@ -202,9 +223,13 @@ struct JobsView: View {
                             title: "No history yet",
                             message: "Completed and failed jobs appear here after the first run."
                         )
+                    } else if matchingServer.isEmpty && matchingHistory.isEmpty {
+                        EmptyState(
+                            symbol: "line.3.horizontal.decrease.circle",
+                            title: filter == .completed ? "No completed jobs" : "No failed jobs",
+                            message: "Switch to All to see every finished job."
+                        )
                     } else {
-                        let matchingServer = serverTerminal.filter { matchesTerminal($0.state) }
-                        let matchingHistory = historyOnly.filter { matchesTerminal($0.state) }
                         ForEach(matchingServer) { job in
                             jobRow(job)
                         }
@@ -372,7 +397,6 @@ struct JobDetailView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
     }
 
     private var statusHeader: some View {

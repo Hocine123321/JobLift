@@ -36,7 +36,7 @@ struct RenderNodeApp: App {
                 .environmentObject(environment)
                 .environmentObject(history)
                 .environmentObject(engine)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(settings.appearance.colorScheme)
                 .tint(Theme.accent)
                 .task { engine.start() }
                 .onChange(of: scenePhase) { _, phase in
@@ -60,64 +60,91 @@ struct RootView: View {
     @State private var tab: AppTab = .dashboard
 
     var body: some View {
-        ZStack {
-            Theme.background.ignoresSafeArea()
-            Group {
-                switch tab {
-                case .dashboard:
+        Group {
+            if #available(iOS 18.0, *) {
+                liquidGlassTabs
+            } else {
+                classicTabs
+            }
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .sensoryFeedback(.selection, trigger: tab)
+        .sensoryFeedback(trigger: engine.lastFinishSignal) { _, signal in
+            guard let signal else { return nil }
+            switch signal.state {
+            case "completed": return .success
+            case "failed": return .error
+            case "interrupted": return .warning
+            default: return nil
+            }
+        }
+    }
+
+    /// The system Liquid Glass tab bar. On iOS 27 the Dashboard tab takes the
+    /// prominent role, which lifts it out of the bar into its own glass circle
+    /// at the trailing edge; the remaining destinations stay in the bar.
+    @available(iOS 18.0, *)
+    private var liquidGlassTabs: some View {
+        TabView(selection: $tab) {
+            if #available(iOS 27.0, *) {
+                Tab(
+                    AppTab.dashboard.title,
+                    systemImage: AppTab.dashboard.symbol,
+                    value: AppTab.dashboard,
+                    role: .prominent
+                ) {
                     DashboardView(selectedTab: $tab)
-                case .jobs:
-                    JobsView()
-                case .connection:
-                    ConnectionView()
-                case .settings:
-                    SettingsView()
+                }
+            } else {
+                Tab(
+                    AppTab.dashboard.title,
+                    systemImage: AppTab.dashboard.symbol,
+                    value: AppTab.dashboard
+                ) {
+                    DashboardView(selectedTab: $tab)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Tab(AppTab.jobs.title, systemImage: AppTab.jobs.symbol, value: AppTab.jobs) {
+                JobsView()
+            }
+            .badge(engine.queuedJobs.count)
+            Tab(AppTab.connection.title, systemImage: AppTab.connection.symbol, value: AppTab.connection) {
+                ConnectionView()
+            }
+            Tab(AppTab.settings.title, systemImage: AppTab.settings.symbol, value: AppTab.settings) {
+                SettingsView()
+            }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            BottomTabBar(selection: $tab)
+        .modifier(LiquidGlassTabBarBehavior())
+    }
+
+    private var classicTabs: some View {
+        TabView(selection: $tab) {
+            DashboardView(selectedTab: $tab)
+                .tabItem { Label(AppTab.dashboard.title, systemImage: AppTab.dashboard.symbol) }
+                .tag(AppTab.dashboard)
+            JobsView()
+                .tabItem { Label(AppTab.jobs.title, systemImage: AppTab.jobs.symbol) }
+                .badge(engine.queuedJobs.count)
+                .tag(AppTab.jobs)
+            ConnectionView()
+                .tabItem { Label(AppTab.connection.title, systemImage: AppTab.connection.symbol) }
+                .tag(AppTab.connection)
+            SettingsView()
+                .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.symbol) }
+                .tag(AppTab.settings)
         }
     }
 }
 
-private struct BottomTabBar: View {
-    @Binding var selection: AppTab
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(AppTab.allCases) { item in
-                Button {
-                    withAnimation(.snappy(duration: 0.22)) {
-                        selection = item
-                    }
-                } label: {
-                    VStack(spacing: 5) {
-                        Image(systemName: item.symbol)
-                            .font(.system(size: 16, weight: selection == item ? .semibold : .regular))
-                        Text(item.title)
-                            .font(Theme.sans(10, weight: selection == item ? .medium : .regular))
-                        Capsule()
-                            .fill(selection == item ? Theme.accent : Color.clear)
-                            .frame(width: 13, height: 2)
-                    }
-                    .foregroundStyle(selection == item ? Theme.accent : Theme.textTertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 9)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
+/// Keeps content readable while scrolling: the Liquid Glass tab bar shrinks out
+/// of the way on scroll down and returns on scroll up. iOS 26 and later only.
+private struct LiquidGlassTabBarBehavior: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 2)
-        .background(
-            Theme.surfaceQuiet
-                .overlay(alignment: .top) {
-                    Rectangle().fill(Theme.border).frame(height: 1)
-                }
-                .ignoresSafeArea(edges: .bottom)
-        )
     }
 }

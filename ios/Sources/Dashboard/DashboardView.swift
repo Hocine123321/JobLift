@@ -31,6 +31,10 @@ struct DashboardView: View {
             .background(Theme.background)
             .scrollIndicators(.hidden)
             .toolbar(.hidden, for: .navigationBar)
+            .refreshable {
+                environment.refresh()
+                await engine.refreshJobs()
+            }
         }
     }
 
@@ -202,12 +206,23 @@ struct DashboardView: View {
                         .font(Theme.sans(11))
                         .foregroundStyle(Theme.textTertiary)
                         .labelStyle(.titleAndIcon)
+
+                        if !engine.isConnected {
+                            Button {
+                                engine.reconnectNow()
+                            } label: {
+                                Label("Reconnect to PC", systemImage: "arrow.clockwise")
+                            }
+                            .buttonStyle(SecondaryButtonStyle())
+                        }
                     }
 
                     if let heartbeat = engine.lastHeartbeat {
-                        Text("Last contact \(Format.relative(ISO8601DateFormatter().string(from: heartbeat)))")
-                            .font(Theme.sans(10))
-                            .foregroundStyle(Theme.textTertiary)
+                        TimelineView(.periodic(from: .now, by: 30)) { _ in
+                            Text("Last contact \(Format.relative(ISO8601DateFormatter().string(from: heartbeat)))")
+                                .font(Theme.sans(10))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
                     }
                 }
             }

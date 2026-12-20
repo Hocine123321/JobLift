@@ -12,6 +12,7 @@ struct SettingsView: View {
     @State private var showForgetAlert = false
     @State private var clearedBytes: Int64?
     @State private var nameNotice: String?
+    @FocusState private var nameFocused: Bool
 
     var body: some View {
         NavigationStack {
@@ -21,6 +22,10 @@ struct SettingsView: View {
                         title: "Settings",
                         subtitle: "Policies for how this iPhone accepts and runs work."
                     )
+
+                    settingGroup("Appearance") {
+                        appearanceRow
+                    }
 
                     settingGroup("Worker") {
                         nameRow
@@ -182,14 +187,14 @@ struct SettingsView: View {
                     .font(Theme.sans(14))
                     .foregroundStyle(Theme.textPrimary)
                     .textInputAutocapitalization(.words)
-                Button("Save") {
-                    connection.updateWorkerName(workerName)
-                    engine.reconnectNow()
-                    nameNotice = "Saved. The PC sees the new name on the next registration."
-                }
-                .font(Theme.sans(12, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .buttonStyle(.plain)
+                    .focused($nameFocused)
+                    .submitLabel(.done)
+                    .onSubmit { saveName() }
+                    .onChange(of: workerName) { _, _ in nameNotice = nil }
+                Button("Save") { saveName() }
+                    .font(Theme.sans(12, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain)
             }
             if let nameNotice {
                 Text(nameNotice)
@@ -199,6 +204,44 @@ struct SettingsView: View {
         }
         .padding(.vertical, 12)
         .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private func saveName() {
+        connection.updateWorkerName(workerName)
+        engine.reconnectNow()
+        nameFocused = false
+        nameNotice = "Saved. The PC sees the new name on the next registration."
+    }
+
+    private var appearanceRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Theme")
+                .font(Theme.sans(13))
+                .foregroundStyle(Theme.textSecondary)
+            Picker("Theme", selection: $settings.appearance) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            Text(appearanceDetail)
+                .font(Theme.sans(10))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private var appearanceDetail: String {
+        switch settings.appearance {
+        case .system:
+            return "Follows the iPhone's appearance setting, including scheduled Dark Mode."
+        case .light:
+            return "Day palette: cool paper surfaces and a deeper signal green."
+        case .dark:
+            return "Console palette: charcoal surfaces and the bright signal green."
+        }
     }
 
     private var codecRow: some View {

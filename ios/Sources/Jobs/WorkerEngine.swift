@@ -2,6 +2,15 @@ import Foundation
 import UIKit
 import Combine
 
+/// Emitted once when a job really leaves this worker. The UI uses it for
+/// haptic feedback, so feedback maps to an actual outcome and never to a
+/// progress tick.
+struct JobFinishSignal: Equatable {
+    let jobId: String
+    let state: String
+    let at: Date
+}
+
 /// The iPhone worker state machine.
 ///
 /// It owns the connection lifecycle, heartbeat, job polling and one JobRunner at
@@ -22,6 +31,7 @@ final class WorkerEngine: ObservableObject {
     @Published private(set) var manualPause: Bool = false
     @Published private(set) var registrationNeeded: Bool = true
     @Published private(set) var lastJobFinishedAt: Date?
+    @Published private(set) var lastFinishSignal: JobFinishSignal?
 
     private enum AbortReason {
         case userCancel
@@ -585,6 +595,9 @@ final class WorkerEngine: ObservableObject {
     }
 
     private func finishCurrentJob() {
+        if let job = currentJob, let record = history.records.first(where: { $0.jobId == job.id }) {
+            lastFinishSignal = JobFinishSignal(jobId: record.jobId, state: record.state, at: Date())
+        }
         currentJob = nil
         currentRunner = nil
         jobTask = nil
