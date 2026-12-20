@@ -258,4 +258,20 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertEqual(declaredData, dataSize)
         XCTAssertTrue(wave.dropFirst(44).allSatisfy { $0 == 0 })
     }
+
+    func testContinuedProcessingStageLabels() {
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "downloading"), "Receiving input")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "validating"), "Validating media")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "encoding"), "Encoding")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "verifying"), "Verifying output")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "uploading"), "Uploading output")
+    }
+
+    func testContinuedProcessingProgressUnits() {
+        XCTAssertEqual(ContinuedProcessingCoordinator.units(for: 0), 0)
+        XCTAssertEqual(ContinuedProcessingCoordinator.units(for: 0.426), 426)
+        XCTAssertEqual(ContinuedProcessingCoordinator.units(for: 1.5), 1_000)
+        XCTAssertEqual(ContinuedProcessingCoordinator.units(for: -0.2), 0)
+        XCTAssertEqual(ContinuedProcessingCoordinator.units(for: .nan), 0)
+    }
 }

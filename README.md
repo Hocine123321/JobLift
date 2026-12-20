@@ -105,11 +105,15 @@ never simulates progress. A **Live Activity** switch in Settings turns it off.
   refreshing JobLift, or the activity has no UI. On a free Apple ID each
   extension normally registers its own App ID (10 per 7 days); SideStore's
   "Use Main Profile" option shares the main profile instead.
-- Updates are local to the app. The worker holds a silent audio loop while a
-  job is running or it is ready to accept one, so the encode and its Live
-  Activity keep going while the screen is locked or another app is open. The
-  stale date still marks the activity as out of date if iOS does stop the app,
-  and activities left behind by a killed process are ended on launch.
+- Updates are local to the app. While a job runs or the worker is ready to
+  accept one, the worker asks iOS for a **continued-processing task** (iOS 26,
+  `BGContinuedProcessingTask`): started from the foreground, it keeps the encode
+  running in the background and iOS shows its own Lock Screen progress with a
+  cancel button. The **silent audio loop** (`UIBackgroundModes: audio`) stays as
+  the fallback for jobs that start while the app is already in the background
+  and for waiting for work. The stale date marks our activity as out of date if
+  iOS does stop the app, and activities left behind by a killed process are
+  ended on launch.
 - Push Notifications (`aps-environment`) are not available on free Apple IDs, so
   push updates from the PC are not part of this implementation.
 
@@ -244,13 +248,16 @@ or distributing it.
 
 ## Honest limitations
 
-- **Background execution is a silent audio session, not a video background mode.**
-  iOS has no background mode for video encoding. With "Keep rendering in the
-  background" on, the worker plays a silent loop (`UIBackgroundModes: audio`)
-  while a job is running or it is ready to accept one, which keeps the app
-  running with the screen locked. iOS can still suspend the app — Low Power Mode,
-  low battery, low storage, thermal pressure or memory pressure — and the worker
-  then releases the job back to the PC and reports the real interruption.
+- **Background execution depends on iOS.** A job started in the foreground runs
+  as an iOS 26 continued-processing task (`UIBackgroundModes: processing`,
+  `BGTaskSchedulerPermittedIdentifiers`): iOS shows its own Lock Screen progress
+  and cancel, ends the task if it stops receiving progress, and can still end it
+  under resource pressure or when a person cancels. A job claimed while the app
+  is already in the background, and waiting for work, use a silent audio loop
+  (`UIBackgroundModes: audio`) as the fallback; Low Power Mode, low battery,
+  low storage, thermal pressure or memory pressure can still suspend the app, and
+  the worker then releases the job back to the PC and reports the real
+  interruption.
 - **Physical-device hardware encoding is not exercised by CI.** The simulator
   uses the host's media stack and may not expose a hardware encoder. A true
   end-to-end run needs the iPhone on the same LAN as the server; then use

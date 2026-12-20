@@ -47,6 +47,10 @@ final class WorkerEngine: ObservableObject {
     private let environment: EnvironmentMonitor
     private let history: JobHistoryStore
     private let backgroundKeeper = BackgroundKeeper()
+    /// Runs a foreground-started job as an iOS 26 continued-processing task.
+    /// The silent audio keeper above stays the fallback for jobs claimed while
+    /// the app is already in the background.
+    private let continuedProcessing = ContinuedProcessingCoordinator()
 
     private var pollTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
@@ -71,6 +75,15 @@ final class WorkerEngine: ObservableObject {
         self.settings = settings
         self.environment = environment
         self.history = history
+        if #available(iOS 26.0, *) {
+            continuedProcessing.onExpire = { [weak self] in
+                guard let self, self.currentJob != nil, self.cancelReason == nil else { return }
+                // iOS ended the continued-processing task: release the job
+                // honestly instead of letting it stall.
+                self.cancelReason = .background
+                self.jobTask?.cancel()
+            }
+        }
     }
 
     // MARK: - Derived state
@@ -176,6 +189,9 @@ final class WorkerEngine: ObservableObject {
         jobTask?.cancel()
         endBackgroundTask()
         backgroundKeeper.stop()
+        if #available(iOS 26.0, *) {
+            continuedProcessing.stop()
+        }
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -409,6 +425,12 @@ final class WorkerEngine: ObservableObject {
         updateRunState()
         beginForegroundWork()
         updateBackgroundWork()
+        if #available(iOS 26.0, *), !isInBackground {
+            // iOS accepts continued-processing requests only from the
+            // foreground. A job claimed while already backgrounded keeps the
+            // silent audio fallback.
+            continuedProcessing.jobStarted(job, progress: progress)
+        }
 
         let runner = JobRunner(
             job: job,
@@ -422,6 +444,9 @@ final class WorkerEngine: ObservableObject {
         runner.onProgress = { [weak self] snapshot in
             guard let self else { return }
             self.progress = snapshot
+            if #available(iOS 26.0, *) {
+                self.continuedProcessing.update(progress: snapshot)
+            }
             self.updateRunState()
         }
         runner.onRemoteCancel = { [weak self] in
@@ -598,7 +623,9 @@ final class WorkerEngine: ObservableObject {
     }
 
     private func finishCurrentJob() {
+        var finishedState = "failed"
         if let job = currentJob, let record = history.records.first(where: { $0.jobId == job.id }) {
+            finishedState = record.state
             lastFinishSignal = JobFinishSignal(jobId: record.jobId, state: record.state, at: Date())
         }
         currentJob = nil
@@ -610,6 +637,9 @@ final class WorkerEngine: ObservableObject {
         lastJobFinishedAt = Date()
         endBackgroundTaskIfJobDone()
         updateRunState()
+        if #available(iOS 26.0, *) {
+            continuedProcessing.jobFinished(state: finishedState)
+        }
         updateBackgroundWork()
         Task { @MainActor [weak self] in await self?.refreshJobs() }
     }
@@ -722,9 +752,13 @@ final class WorkerEngine: ObservableObject {
     /// Keeps this iPhone running in the background while a job is being
     /// encoded or while the worker is ready to accept the next one.
     private func updateBackgroundWork() {
-        let stayAwake = isInBackground
+        var stayAwake = isInBackground
             && settings.backgroundKeepAlive
             && (currentJob != nil || canAcceptJobs)
+        if #available(iOS 26.0, *), continuedProcessing.isRunning {
+            // The system continued-processing task already keeps the app awake.
+            stayAwake = false
+        }
         if stayAwake {
             backgroundKeeper.start()
         } else {

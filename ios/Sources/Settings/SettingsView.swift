@@ -41,7 +41,7 @@ struct SettingsView: View {
                         )
                         toggleRow(
                             title: "Keep rendering in the background",
-                            detail: "Keeps this iPhone encoding while the screen is locked or another app is open. JobLift holds a silent audio loop to stay awake; iOS can still stop it under memory pressure.",
+                            detail: "Keeps this iPhone encoding while the screen is locked or another app is open. JobLift asks iOS for a continued-processing task with its own Lock Screen progress; a silent audio loop is the fallback for jobs that start in the background. iOS can still stop it under memory pressure.",
                             isOn: $settings.backgroundKeepAlive
                         )
                         toggleRow(
