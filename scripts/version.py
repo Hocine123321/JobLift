@@ -33,7 +33,7 @@ TARGETS: tuple[tuple[str, re.Pattern[str], int], ...] = (
     (
         "ios/RenderNode.xcodeproj/project.pbxproj",
         re.compile(r"(?m)^([ \t]*MARKETING_VERSION = )([^;]+)(;[ \t]*)$"),
-        4,
+        6,
     ),
     (
         "ios/Sources/Encoding/Capabilities.swift",

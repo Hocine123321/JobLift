@@ -4,7 +4,9 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
-_No unreleased changes._
+### Added
+
+- Live Activity for the job this iPhone is running: Lock Screen and Dynamic Island views filled from the worker's real stage, timecode, percent, speed, ETA and thermal state, plus a Live Activity toggle in Settings.
 
 ## [0.2.0] - 2026-12-20
 
