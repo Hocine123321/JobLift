@@ -24,6 +24,10 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>JobLift finds the RenderNode server on your local network and transfers videos to and from it.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_rendernode._tcp</string>

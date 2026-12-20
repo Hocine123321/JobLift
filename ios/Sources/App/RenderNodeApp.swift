@@ -7,6 +7,7 @@ struct RenderNodeApp: App {
     @StateObject private var environment: EnvironmentMonitor
     @StateObject private var history: JobHistoryStore
     @StateObject private var engine: WorkerEngine
+    @StateObject private var liveActivity: LiveActivityManager
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -14,13 +15,20 @@ struct RenderNodeApp: App {
         let settings = AppSettings()
         let environment = EnvironmentMonitor()
         let history = JobHistoryStore()
+        let engine = WorkerEngine(
+            connection: connection,
+            settings: settings,
+            environment: environment,
+            history: history
+        )
         _connection = StateObject(wrappedValue: connection)
         _settings = StateObject(wrappedValue: settings)
         _environment = StateObject(wrappedValue: environment)
         _history = StateObject(wrappedValue: history)
-        _engine = StateObject(
-            wrappedValue: WorkerEngine(
-                connection: connection,
+        _engine = StateObject(wrappedValue: engine)
+        _liveActivity = StateObject(
+            wrappedValue: LiveActivityManager(
+                engine: engine,
                 settings: settings,
                 environment: environment,
                 history: history
@@ -38,7 +46,10 @@ struct RenderNodeApp: App {
                 .environmentObject(engine)
                 .preferredColorScheme(settings.appearance.colorScheme)
                 .tint(Theme.accent)
-                .task { engine.start() }
+                .task {
+                    engine.start()
+                    liveActivity.start()
+                }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:

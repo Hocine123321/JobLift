@@ -32,6 +32,11 @@
 		AA0000000000000000000023 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000023 /* ConnectionView.swift */; };
 		AA0000000000000000000024 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000024 /* SettingsView.swift */; };
 		AA0000000000000000000025 /* RenderNodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000025 /* RenderNodeTests.swift */; };
+		AA0000000000000000000026 /* JobActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000028 /* JobActivityAttributes.swift */; };
+		AA0000000000000000000027 /* LiveActivityManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000029 /* LiveActivityManager.swift */; };
+		AA0000000000000000000028 /* JobLiftWidgetBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000030 /* JobLiftWidgetBundle.swift */; };
+		AA0000000000000000000029 /* JobActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000028 /* JobActivityAttributes.swift */; };
+		AA0000000000000000000030 /* JobLiftWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BB0000000000000000000031 /* JobLiftWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -42,7 +47,28 @@
 			remoteGlobalIDString = EE0000000000000000000001;
 			remoteInfo = RenderNode;
 		};
+		DD0000000000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = FF0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = EE0000000000000000000003;
+			remoteInfo = JobLiftWidget;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CC0000000000000000000007 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AA0000000000000000000030 /* JobLiftWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		BB0000000000000000000001 /* RenderNodeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderNodeApp.swift; sourceTree = "<group>"; };
@@ -72,6 +98,10 @@
 		BB0000000000000000000025 /* RenderNodeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenderNodeTests.swift; sourceTree = "<group>"; };
 		BB0000000000000000000026 /* RenderNode.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = RenderNode.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000000000000000000027 /* RenderNodeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RenderNodeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000000000000000000028 /* JobActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobActivityAttributes.swift; sourceTree = "<group>"; };
+		BB0000000000000000000029 /* LiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityManager.swift; sourceTree = "<group>"; };
+		BB0000000000000000000030 /* JobLiftWidgetBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobLiftWidgetBundle.swift; sourceTree = "<group>"; };
+		BB0000000000000000000031 /* JobLiftWidget.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = JobLiftWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -96,9 +126,20 @@
 			isa = PBXGroup;
 			children = (
 				112233445566778899000002 /* Sources */,
+				112233445566778899000018 /* LiveActivity */,
 				112233445566778899000016 /* Tests */,
 				112233445566778899000017 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		112233445566778899000018 /* LiveActivity */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000000000000000000028 /* JobActivityAttributes.swift */,
+				BB0000000000000000000029 /* LiveActivityManager.swift */,
+				BB0000000000000000000030 /* JobLiftWidgetBundle.swift */,
+			);
+			path = LiveActivity;
 			sourceTree = "<group>";
 		};
 		112233445566778899000002 /* Sources */ = {
@@ -200,6 +241,7 @@
 			isa = PBXGroup;
 			children = (
 				BB0000000000000000000026 /* RenderNode.app */,
+				BB0000000000000000000031 /* JobLiftWidget.appex */,
 				BB0000000000000000000027 /* RenderNodeTests.xctest */,
 			);
 			name = Products;
@@ -215,10 +257,12 @@
 				CC0000000000000000000001 /* Sources */,
 				CC0000000000000000000002 /* Frameworks */,
 				CC0000000000000000000003 /* Resources */,
+				CC0000000000000000000007 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				DD0000000000000000000004 /* PBXTargetDependency */,
 			);
 			name = RenderNode;
 			productName = RenderNode;
@@ -243,6 +287,23 @@
 			productReference = BB0000000000000000000027 /* RenderNodeTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		EE0000000000000000000003 /* JobLiftWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 770000000000000000000004 /* Build configuration list for PBXNativeTarget "JobLiftWidget" */;
+			buildPhases = (
+				CC0000000000000000000008 /* Sources */,
+				CC0000000000000000000009 /* Frameworks */,
+				CC0000000000000000000010 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = JobLiftWidget;
+			productName = JobLiftWidget;
+			productReference = BB0000000000000000000031 /* JobLiftWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -259,6 +320,9 @@
 					EE0000000000000000000002 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = EE0000000000000000000001;
+					};
+					EE0000000000000000000003 = {
+						CreatedOnToolsVersion = 16.0;
 					};
 				};
 			};
@@ -277,6 +341,7 @@
 			targets = (
 				EE0000000000000000000001 /* RenderNode */,
 				EE0000000000000000000002 /* RenderNodeTests */,
+				EE0000000000000000000003 /* JobLiftWidget */,
 			);
 		};
 /* End PBXProject section */
@@ -290,6 +355,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		CC0000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC0000000000000000000010 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -327,6 +399,8 @@
 				AA0000000000000000000022 /* JobsView.swift in Sources */,
 				AA0000000000000000000023 /* ConnectionView.swift in Sources */,
 				AA0000000000000000000024 /* SettingsView.swift in Sources */,
+				AA0000000000000000000026 /* JobActivityAttributes.swift in Sources */,
+				AA0000000000000000000027 /* LiveActivityManager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -338,6 +412,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CC0000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000000000000000000028 /* JobLiftWidgetBundle.swift in Sources */,
+				AA0000000000000000000029 /* JobActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -345,6 +428,11 @@
 			isa = PBXTargetDependency;
 			target = EE0000000000000000000001 /* RenderNode */;
 			targetProxy = DD0000000000000000000001 /* PBXContainerItemProxy */;
+		};
+		DD0000000000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = EE0000000000000000000003 /* JobLiftWidget */;
+			targetProxy = DD0000000000000000000003 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -473,6 +561,52 @@
 			};
 			name = Release;
 		};
+		660000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LiveActivity/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.joblift.rendernode.widget;
+				PRODUCT_NAME = JobLiftWidget;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		660000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LiveActivity/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.joblift.rendernode.widget;
+				PRODUCT_NAME = JobLiftWidget;
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -499,6 +633,15 @@
 			buildConfigurations = (
 				660000000000000000000005 /* Debug */,
 				660000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		770000000000000000000004 /* Build configuration list for PBXNativeTarget "JobLiftWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				660000000000000000000007 /* Debug */,
+				660000000000000000000008 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

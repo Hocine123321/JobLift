@@ -93,6 +93,25 @@ Apple ID, or TestFlight if you have a paid developer account). **The app has to
 run on the physical iPhone to be useful as a worker**; the simulator cannot
 encode for your LAN and its encoder support differs from a device.
 
+#### Live Activity on the Lock Screen
+
+The IPA embeds a widget extension (`JobLiftWidget.appex`) that shows the running
+job — filename, four-stage rail, timecode, percent, speed, ETA and thermal or
+battery notes — on the Lock Screen and in the Dynamic Island. It is filled from
+the worker's own job and progress snapshots and ends with the real outcome; it
+never simulates progress. A **Live Activity** switch in Settings turns it off.
+
+- SideStore/sideloading: choose **Keep App Extensions** when installing or
+  refreshing JobLift, or the activity has no UI. On a free Apple ID each
+  extension normally registers its own App ID (10 per 7 days); SideStore's
+  "Use Main Profile" option shares the main profile instead.
+- Updates are local to the app: they continue while the app runs, including its
+  background task during a job, and stop if iOS suspends the app. The stale date
+  marks the activity as out of date instead of pretending the encode is still
+  moving, and activities left behind by a killed process are ended on launch.
+- Push Notifications (`aps-environment`) are not available on free Apple IDs, so
+  push updates from the PC are not part of this implementation.
+
 ### 4. Delegate a job
 
 ```python

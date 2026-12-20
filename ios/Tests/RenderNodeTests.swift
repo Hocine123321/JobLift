@@ -158,4 +158,72 @@ final class RenderNodeTests: XCTestCase {
         defaults.set("unsupported", forKey: "rendernode.settings.appearance")
         XCTAssertEqual(AppSettings(defaults: defaults).appearance, .dark)
     }
+
+    func testActivityPhaseMapping() {
+        typealias Phase = JobActivityAttributes.ContentState.Phase
+        XCTAssertEqual(Phase(stage: "downloading"), .receiving)
+        XCTAssertEqual(Phase(stage: "validating"), .encoding)
+        XCTAssertEqual(Phase(stage: "encoding"), .encoding)
+        XCTAssertEqual(Phase(stage: "verifying"), .verifying)
+        XCTAssertEqual(Phase(stage: "uploading"), .uploading)
+        XCTAssertEqual(Phase(stage: "unknown"), .encoding)
+
+        XCTAssertEqual(Phase(recordState: "completed"), .completed)
+        XCTAssertEqual(Phase(recordState: "failed"), .failed)
+        XCTAssertEqual(Phase(recordState: "canceled"), .canceled)
+        XCTAssertEqual(Phase(recordState: "interrupted"), .interrupted)
+        XCTAssertEqual(Phase(recordState: "anything-else"), .interrupted)
+
+        XCTAssertEqual(Phase.receiving.stageIndex, 0)
+        XCTAssertEqual(Phase.encoding.stageIndex, 1)
+        XCTAssertEqual(Phase.verifying.stageIndex, 2)
+        XCTAssertEqual(Phase.uploading.stageIndex, 3)
+        XCTAssertEqual(Phase.completed.stageIndex, 3)
+        XCTAssertEqual(Phase.encoding.label, "Encoding")
+        XCTAssertEqual(Phase.interrupted.label, "Interrupted")
+    }
+
+    func testActivityContentStateActivityFlags() {
+        let running = JobActivityAttributes.ContentState(
+            phase: .encoding,
+            overall: 0.5,
+            encodedSeconds: 10,
+            totalSeconds: 20,
+            speed: 1.2,
+            etaSeconds: 8,
+            note: nil,
+            updatedAt: Date()
+        )
+        XCTAssertTrue(running.isActive)
+
+        var finished = running
+        finished.phase = .completed
+        XCTAssertFalse(finished.isActive)
+    }
+
+    func testActivityFormatting() {
+        XCTAssertEqual(JobActivityFormat.timecode(3723), "01:02:03")
+        XCTAssertEqual(JobActivityFormat.timecode(nil), "--:--:--")
+        XCTAssertEqual(JobActivityFormat.percent(0.456), "46%")
+        XCTAssertEqual(JobActivityFormat.speed(1.5), "1.50x")
+        XCTAssertEqual(JobActivityFormat.speed(nil), "—")
+        XCTAssertEqual(JobActivityFormat.eta(45), "45s")
+        XCTAssertEqual(JobActivityFormat.eta(125), "2m 05s")
+        XCTAssertEqual(JobActivityFormat.eta(3_900), "1h 05m")
+    }
+
+    @MainActor
+    func testLiveActivitySettingReadsFromDefaults() {
+        let suiteName = "rendernode.tests.liveactivity.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Could not create a test defaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertTrue(AppSettings(defaults: defaults).liveActivityEnabled)
+
+        defaults.set(false, forKey: "rendernode.settings.liveActivity")
+        XCTAssertFalse(AppSettings(defaults: defaults).liveActivityEnabled)
+    }
 }

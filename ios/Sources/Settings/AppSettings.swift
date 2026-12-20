@@ -60,6 +60,10 @@ final class AppSettings: ObservableObject {
     @Published var appearance: AppearanceMode {
         didSet { persistAppearance() }
     }
+    /// Live Activity is display-only too, so it does not touch registration.
+    @Published var liveActivityEnabled: Bool {
+        didSet { persistLiveActivity() }
+    }
 
     /// Called after any setting changes. WorkerEngine installs this hook.
     var onChange: (() -> Void)?
@@ -80,6 +84,7 @@ final class AppSettings: ObservableObject {
         keepScreenAwake = AppSettings.readBool(store, Keys.keepAwake, default: true)
         autoAcceptJobs = AppSettings.readBool(store, Keys.autoAccept, default: true)
         appearance = AppearanceMode(rawValue: store.string(forKey: Keys.appearance) ?? "") ?? .dark
+        liveActivityEnabled = AppSettings.readBool(store, Keys.liveActivity, default: true)
         loading = false
     }
 
@@ -140,6 +145,11 @@ final class AppSettings: ObservableObject {
         UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
     }
 
+    private func persistLiveActivity() {
+        guard !loading else { return }
+        UserDefaults.standard.set(liveActivityEnabled, forKey: Keys.liveActivity)
+    }
+
     private static func readBool(_ store: UserDefaults, _ key: String, default fallback: Bool) -> Bool {
         guard store.object(forKey: key) != nil else { return fallback }
         return store.bool(forKey: key)
@@ -155,5 +165,6 @@ final class AppSettings: ObservableObject {
         static let keepAwake = "rendernode.settings.keepAwake"
         static let autoAccept = "rendernode.settings.autoAccept"
         static let appearance = "rendernode.settings.appearance"
+        static let liveActivity = "rendernode.settings.liveActivity"
     }
 }

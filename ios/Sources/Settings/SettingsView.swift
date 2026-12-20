@@ -39,6 +39,11 @@ struct SettingsView: View {
                             detail: "Only while JobLift is in the foreground.",
                             isOn: $settings.keepScreenAwake
                         )
+                        toggleRow(
+                            title: "Live Activity",
+                            detail: "Shows the active job on the Lock Screen and Dynamic Island while this iPhone runs it. The PC still schedules all work.",
+                            isOn: $settings.liveActivityEnabled
+                        )
                     }
 
                     settingGroup("Processing") {
