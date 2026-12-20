@@ -186,7 +186,35 @@ xcodebuild test -project ios/RenderNode.xcodeproj -scheme RenderNode \
 
 The GitHub Actions workflow runs server tests on Ubuntu/Windows/macOS with
 Python 3.11/3.12, the iOS simulator tests, an unsigned device build and an
-unsigned IPA artifact.
+unsigned IPA artifact. It also checks that the shared version metadata is in sync.
+
+## Versioning and GitHub Releases
+
+[`VERSION`](VERSION) is the canonical stable SemVer version (`MAJOR.MINOR.PATCH`).
+The helper synchronizes the Python package/server and Xcode app metadata from it.
+For a new release, update the changelog and version together from the repository
+root, for example:
+
+```bash
+python scripts/version.py 0.2.0
+```
+
+Move the relevant notes from `[Unreleased]` into a dated `## [0.2.0] - YYYY-MM-DD`
+section in [`CHANGELOG.md`](CHANGELOG.md), commit and push those changes, then tag
+that commit with the exact matching version:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Pushing a `v*` tag runs the release workflow. It checks the version/tag match,
+runs the server tests and iOS simulator tests, builds the iOS Release configuration,
+then creates a GitHub Release containing `JobLift-0.2.0-unsigned.ipa` and a ZIP of
+the complete tagged source tree. `CURRENT_PROJECT_VERSION` is set from the GitHub
+Actions run number. The IPA is **unsigned**; signing certificates and provisioning
+profiles are not stored in this repository, so sign it with your own Apple team
+before installing or distributing it.
 
 ## Honest limitations
 

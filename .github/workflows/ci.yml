@@ -2,9 +2,23 @@ name: CI
 
 on:
   push:
-    paths: ["server/**", "ios/**", ".github/workflows/ci.yml"]
+    paths:
+      - "server/**"
+      - "ios/**"
+      - "scripts/**"
+      - "VERSION"
+      - "CHANGELOG.md"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
   pull_request:
-    paths: ["server/**", "ios/**", ".github/workflows/ci.yml"]
+    paths:
+      - "server/**"
+      - "ios/**"
+      - "scripts/**"
+      - "VERSION"
+      - "CHANGELOG.md"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
 
 permissions:
@@ -31,6 +45,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Check shared version metadata
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        run: python ../scripts/version.py --check
       - name: Install test dependencies
         run: python -m pip install -r requirements-dev.txt
       - name: Run tests
