@@ -58,8 +58,35 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Select the newest Xcode with an iPhone simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          CHOSEN=""
+          while IFS= read -r XCODE; do
+            [[ -z "$XCODE" ]] && continue
+            if DEVELOPER_DIR="$XCODE/Contents/Developer" xcrun simctl list devices available --json 2>/dev/null \
+              | python3 -c 'import json,sys; data=json.load(sys.stdin); sys.exit(0 if any(d.get("isAvailable") and d.get("name", "").startswith("iPhone") for g in data["devices"].values() for d in g) else 1)' 2>/dev/null; then
+              CHOSEN="$XCODE"
+              break
+            fi
+          done < <(python3 - <<'PY'
+          import glob, re
+
+          def version(path):
+              match = re.search(r"Xcode[-_]([0-9]+(?:\.[0-9]+)*)", path)
+              return tuple(int(part) for part in match.group(1).split(".")) if match else ()
+
+          candidates = [p for p in glob.glob("/Applications/Xcode*.app") if version(p)]
+          for path in sorted(candidates, key=version, reverse=True):
+              print(path)
+          PY
+          )
+          if [[ -n "$CHOSEN" ]]; then
+            echo "Selecting $CHOSEN"
+            sudo xcode-select -s "$CHOSEN/Contents/Developer"
+          fi
+          xcodebuild -version
       - name: Select an available iPhone simulator
         id: simulator
         shell: bash

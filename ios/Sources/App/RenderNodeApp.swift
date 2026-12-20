@@ -83,9 +83,13 @@ struct RootView: View {
     /// The system Liquid Glass tab bar. On iOS 27 the Dashboard tab takes the
     /// prominent role, which lifts it out of the bar into its own glass circle
     /// at the trailing edge; the remaining destinations stay in the bar.
+    ///
+    /// `TabRole.prominent` shipped with the iOS 27 SDK (Xcode 27 / Swift 6.4),
+    /// so builds with the iOS 26 SDK fall back to a regular tab.
     @available(iOS 18.0, *)
     private var liquidGlassTabs: some View {
         TabView(selection: $tab) {
+            #if compiler(>=6.4)
             if #available(iOS 27.0, *) {
                 Tab(
                     AppTab.dashboard.title,
@@ -104,6 +108,15 @@ struct RootView: View {
                     DashboardView(selectedTab: $tab)
                 }
             }
+            #else
+            Tab(
+                AppTab.dashboard.title,
+                systemImage: AppTab.dashboard.symbol,
+                value: AppTab.dashboard
+            ) {
+                DashboardView(selectedTab: $tab)
+            }
+            #endif
             Tab(AppTab.jobs.title, systemImage: AppTab.jobs.symbol, value: AppTab.jobs) {
                 JobsView()
             }
