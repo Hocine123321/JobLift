@@ -2,22 +2,23 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   version-check:
-    name: Validate release version
+    name: Validate version and choose release tag
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.value }}
+      version: ${{ steps.meta.outputs.version }}
+      asset_version: ${{ steps.meta.outputs.asset_version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      release_kind: ${{ steps.meta.outputs.release_kind }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,19 +26,30 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check version and tag
-        id: version
+      - name: Check version and prepare release identifiers
+        id: meta
         shell: bash
         run: |
           set -euo pipefail
           python scripts/version.py --check
           VERSION="$(tr -d '\r\n' < VERSION)"
-          TAG="${GITHUB_REF_NAME}"
-          if [[ "$TAG" != "v$VERSION" ]]; then
-            echo "Tag $TAG must match VERSION ($VERSION), e.g. v$VERSION." >&2
-            exit 1
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+              echo "Tag $GITHUB_REF_NAME must match VERSION ($VERSION), e.g. v$VERSION." >&2
+              exit 1
+            fi
+            RELEASE_TAG="$GITHUB_REF_NAME"
+            ASSET_VERSION="$VERSION"
+            RELEASE_KIND=stable
+          else
+            RELEASE_TAG="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA:0:7}"
+            ASSET_VERSION="${VERSION}-build.${GITHUB_RUN_NUMBER}"
+            RELEASE_KIND=development
           fi
-          echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "asset_version=$ASSET_VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "release_kind=$RELEASE_KIND" >> "$GITHUB_OUTPUT"
 
   server-tests:
     name: Server tests (Python ${{ matrix.python }})
@@ -139,23 +151,24 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ needs.version-check.outputs.version }}
+          ASSET_VERSION: ${{ needs.version-check.outputs.asset_version }}
         run: |
           set -euo pipefail
           APP="build/DerivedData-device/Build/Products/Release-iphoneos/RenderNode.app"
           test -d "$APP"
           mkdir -p dist/ipa/Payload
           ditto "$APP" "dist/ipa/Payload/RenderNode.app"
-          (cd dist/ipa && /usr/bin/zip -qry "../JobLift-${VERSION}-unsigned.ipa" Payload)
-          git archive --format=zip --prefix="RenderNode-${VERSION}/" HEAD \
-            -o "dist/RenderNode-${VERSION}-source.zip"
-          test -s "dist/JobLift-${VERSION}-unsigned.ipa"
-          test -s "dist/RenderNode-${VERSION}-source.zip"
+          (cd dist/ipa && /usr/bin/zip -qry "../JobLift-${ASSET_VERSION}-unsigned.ipa" Payload)
+          git archive --format=zip --prefix="RenderNode-${ASSET_VERSION}/" HEAD \
+            -o "dist/RenderNode-${ASSET_VERSION}-source.zip"
+          test -s "dist/JobLift-${ASSET_VERSION}-unsigned.ipa"
+          test -s "dist/RenderNode-${ASSET_VERSION}-source.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-assets-${{ needs.version-check.outputs.version }}
+          name: release-assets-${{ needs.version-check.outputs.release_tag }}
           path: |
-            dist/JobLift-${{ needs.version-check.outputs.version }}-unsigned.ipa
-            dist/RenderNode-${{ needs.version-check.outputs.version }}-source.zip
+            dist/JobLift-${{ needs.version-check.outputs.asset_version }}-unsigned.ipa
+            dist/RenderNode-${{ needs.version-check.outputs.asset_version }}-source.zip
           if-no-files-found: error
           retention-days: 14
 
@@ -171,42 +184,52 @@ jobs:
           ref: ${{ github.ref }}
       - uses: actions/download-artifact@v4
         with:
-          name: release-assets-${{ needs.version-check.outputs.version }}
+          name: release-assets-${{ needs.version-check.outputs.release_tag }}
           path: dist
-      - name: Prepare release notes from changelog
+      - name: Prepare release notes
+        shell: bash
         env:
-          VERSION: ${{ needs.version-check.outputs.version }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import re
-          from pathlib import Path
-
-          version = os.environ["VERSION"]
-          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
-          headings = list(re.finditer(r"(?m)^## ", changelog))
-          section = None
-          for index, heading in enumerate(headings):
-              line_end = changelog.find("\n", heading.start())
-              title = changelog[heading.start():line_end if line_end >= 0 else len(changelog)]
-              if title.startswith(f"## [{version}]"):
-                  end = headings[index + 1].start() if index + 1 < len(headings) else len(changelog)
-                  section = changelog[line_end + 1:end].strip()
-                  break
-          if not section or section == "_No unreleased changes._":
-              raise SystemExit(f"No release notes found for version {version} in CHANGELOG.md")
-          Path("dist/release-notes.md").write_text(section + "\n", encoding="utf-8")
-          PY
-      - name: Publish release and assets
-        env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version-check.outputs.version }}
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" \
-            "dist/JobLift-${VERSION}-unsigned.ipa" \
-            "dist/RenderNode-${VERSION}-source.zip" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "RenderNode / JobLift v${VERSION}" \
-            --notes-file dist/release-notes.md \
-            --verify-tag
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            python3 scripts/release_notes.py "$VERSION" dist/release-notes.md
+          else
+            {
+              echo "Automated development prerelease from a push to main."
+              echo
+              echo "- Version: ${VERSION} (build ${GITHUB_RUN_NUMBER})"
+              echo "- Commit: [${GITHUB_SHA:0:7}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA})"
+              echo "- Change: $(git log -1 --pretty=%s)"
+              echo
+              echo "This is an unsigned preview build. See CHANGELOG.md in the source ZIP for release history."
+            } > dist/release-notes.md
+          fi
+      - name: Publish release and assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version-check.outputs.version }}
+          ASSET_VERSION: ${{ needs.version-check.outputs.asset_version }}
+          RELEASE_TAG: ${{ needs.version-check.outputs.release_tag }}
+          RELEASE_KIND: ${{ needs.version-check.outputs.release_kind }}
+        run: |
+          set -euo pipefail
+          ASSETS=(
+            "dist/JobLift-${ASSET_VERSION}-unsigned.ipa"
+            "dist/RenderNode-${ASSET_VERSION}-source.zip"
+          )
+          if [[ "$RELEASE_KIND" == "stable" ]]; then
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "RenderNode / JobLift v${VERSION}" \
+              --notes-file dist/release-notes.md \
+              --verify-tag
+          else
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "RenderNode / JobLift ${VERSION} build ${GITHUB_RUN_NUMBER}" \
+              --notes-file dist/release-notes.md \
+              --prerelease \
+              --target "$GITHUB_SHA"
+          fi

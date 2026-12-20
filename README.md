@@ -208,13 +208,16 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Pushing a `v*` tag runs the release workflow. It checks the version/tag match,
-runs the server tests and iOS simulator tests, builds the iOS Release configuration,
-then creates a GitHub Release containing `JobLift-0.2.0-unsigned.ipa` and a ZIP of
-the complete tagged source tree. `CURRENT_PROJECT_VERSION` is set from the GitHub
-Actions run number. The IPA is **unsigned**; signing certificates and provisioning
-profiles are not stored in this repository, so sign it with your own Apple team
-before installing or distributing it.
+Every push to `main` runs the same tests and iOS Release build, then creates a
+uniquely tagged GitHub **pre-release** with the unsigned IPA and a ZIP of that
+commit's source tree. The build tag includes the Actions run number and commit
+short SHA, so successive pushes appear as separate entries in Releases. Stable
+releases are still created by pushing a matching `v*` SemVer tag; for example,
+`v0.2.0` must match `VERSION=0.2.0` and have a dated section in the changelog.
+`CURRENT_PROJECT_VERSION` is set from the GitHub Actions run number. The IPA is
+**unsigned**; signing certificates and provisioning profiles are not stored in
+this repository, so sign it with your own Apple team before installing or
+distributing it.
 
 ## Honest limitations
 
