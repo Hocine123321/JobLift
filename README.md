@@ -191,33 +191,33 @@ unsigned IPA artifact. It also checks that the shared version metadata is in syn
 ## Versioning and GitHub Releases
 
 [`VERSION`](VERSION) is the canonical stable SemVer version (`MAJOR.MINOR.PATCH`).
-The helper synchronizes the Python package/server and Xcode app metadata from it.
-For a new release, update the changelog and version together from the repository
-root, for example:
+For a version bump, add release notes under `[Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md),
+then run the helper from the repository root. It increments the chosen SemVer
+component, moves those notes into a dated version section, and synchronizes the
+Python package/server and Xcode app metadata in one step:
 
 ```bash
-python scripts/version.py 0.2.0
+python scripts/version.py --bump minor  # 0.1.0 -> 0.2.0
+# or --bump patch / --bump major
 ```
 
-Move the relevant notes from `[Unreleased]` into a dated `## [0.2.0] - YYYY-MM-DD`
-section in [`CHANGELOG.md`](CHANGELOG.md), commit and push those changes, then tag
-that commit with the exact matching version:
+CI checks that `VERSION`, the newest dated changelog section, Python metadata, and
+Xcode `MARKETING_VERSION` all agree. The iOS build automatically uses that
+marketing version and the GitHub Actions run number as its build number. Every
+push to `main` publishes a uniquely tagged prerelease whose asset names include
+the version and run number. For a stable release, tag the versioned commit with
+the exact matching version:
 
 ```bash
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Every push to `main` runs the same tests and iOS Release build, then creates a
-uniquely tagged GitHub **pre-release** with the unsigned IPA and a ZIP of that
-commit's source tree. The build tag includes the Actions run number and commit
-short SHA, so successive pushes appear as separate entries in Releases. Stable
-releases are still created by pushing a matching `v*` SemVer tag; for example,
-`v0.2.0` must match `VERSION=0.2.0` and have a dated section in the changelog.
-`CURRENT_PROJECT_VERSION` is set from the GitHub Actions run number. The IPA is
-**unsigned**; signing certificates and provisioning profiles are not stored in
-this repository, so sign it with your own Apple team before installing or
-distributing it.
+Stable releases are created by pushing a matching `v*` SemVer tag; for example,
+`v0.2.0` must match `VERSION=0.2.0` and the latest dated changelog section. The
+IPA is **unsigned**; signing certificates and provisioning profiles are not
+stored in this repository, so sign it with your own Apple team before installing
+or distributing it.
 
 ## Honest limitations
 

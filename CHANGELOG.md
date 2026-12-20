@@ -6,6 +6,17 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 _No unreleased changes._
 
+## [0.2.0] - 2026-12-20
+
+### Added
+
+- Liquid Glass navigation styling and a day-mode appearance for the iOS app.
+- Automatic GitHub prereleases with the unsigned IPA and source archive on pushes to `main`.
+
+### Fixed
+
+- Guarded the prominent tab API for compatibility with older Xcode versions.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added
