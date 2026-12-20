@@ -6,6 +6,12 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 _No unreleased changes._
 
+## [0.6.0] - 2026-12-20
+
+### Changed
+
+- Add the JobLift app icon
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
