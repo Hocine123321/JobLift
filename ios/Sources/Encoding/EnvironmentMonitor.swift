@@ -75,7 +75,7 @@ final class EnvironmentMonitor: ObservableObject {
     var batteryText: String {
         guard batteryLevel >= 0 else { return "Unknown" }
         let percent = Int((batteryLevel * 100).rounded())
-        return isCharging ? "\(percent)% · charging" : "\(percent)%"
+        return isCharging ? "\(percent)%, charging" : "\(percent)%"
     }
 
     var batterySymbol: String {
@@ -176,7 +176,7 @@ final class EnvironmentMonitor: ObservableObject {
         let center = NotificationCenter.default
         let names: [Notification.Name] = [
             ProcessInfo.thermalStateDidChangeNotification,
-            ProcessInfo.powerStateDidChangeNotification,
+            Notification.Name.NSProcessInfoPowerStateDidChange,
             UIDevice.batteryLevelDidChangeNotification,
             UIDevice.batteryStateDidChangeNotification,
         ]

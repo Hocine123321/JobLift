@@ -126,6 +126,21 @@ enum EncodingPipeline {
         let sourceVideoCodec = sourceSubtype.flatMap { OutputVerifier.codecName(for: $0) }
         let outputCodec = job.codec.lowercased()
 
+        if let format = videoFormats.first, Self.isHDR(format), outputCodec != "copy" {
+            throw JobFailure(
+                code: "HDR_TONE_MAPPING_UNSUPPORTED",
+                message: "This input is HDR. JobLift does not tone-map HDR to SDR; submit a codec 'copy' remux to keep HDR, or convert it on the PC.",
+                retryable: false
+            )
+        }
+        if audioTracks.count > 1, job.audio.mode != .none {
+            throw JobFailure(
+                code: "MULTIPLE_AUDIO_TRACKS_UNSUPPORTED",
+                message: "The input has \(audioTracks.count) audio tracks. This version processes a single track; submit audio mode 'none' or a single-track source.",
+                retryable: false
+            )
+        }
+
         if outputCodec == "copy" && sourceVideoCodec == nil {
             throw JobFailure(
                 code: "UNSUPPORTED_MUX_SOURCE",
@@ -170,7 +185,26 @@ enum EncodingPipeline {
             )
 
         let audioTrack = audioTracks.first
-        let audioFormat = audioTrack?.formatDescriptions.first as? CMFormatDescription
+        var audioFormat: CMFormatDescription?
+        if let audioTrack {
+            audioFormat = try? await audioTrack.load(.formatDescriptions).first
+        }
+        if let audioFormat {
+            if job.audio.mode == .copy, !Self.isAACCompatible(audioFormat) {
+                throw JobFailure(
+                    code: "AUDIO_COPY_UNSUPPORTED",
+                    message: "The source audio codec cannot be copied into an MP4. Request audio mode 'aac' to re-encode it.",
+                    retryable: false
+                )
+            }
+            if job.audio.mode == .aac, Self.audioFormatInfo(audioFormat).channels > 2 {
+                throw JobFailure(
+                    code: "MULTICHANNEL_AUDIO_UNSUPPORTED",
+                    message: "This version encodes mono or stereo AAC only. Request audio mode 'copy' for a compatible source, or 'none'.",
+                    retryable: false
+                )
+            }
+        }
         let audioPlan = Self.planAudio(
             job: job,
             audioTrack: audioTrack,
@@ -235,6 +269,24 @@ enum EncodingPipeline {
         }
     }
 
+    /// Detect HDR transfer functions/wide-gamut primaries before an SDR encode.
+    static func isHDR(_ format: CMFormatDescription) -> Bool {
+        guard let extensions = CMFormatDescriptionGetExtensions(format) as NSDictionary? else {
+            return false
+        }
+        if let transfer = extensions[kCMFormatDescriptionExtension_TransferFunction as String] as? String {
+            if transfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String) ||
+                transfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String) {
+                return true
+            }
+        }
+        if let primaries = extensions[kCMFormatDescriptionExtension_ColorPrimaries as String] as? String,
+           primaries == (kCMFormatDescriptionColorPrimaries_ITU_R_2020 as String) {
+            return true
+        }
+        return false
+    }
+
     static func isAACCompatible(_ format: CMFormatDescription) -> Bool {
         let subtype = CMFormatDescriptionGetMediaSubType(format)
         switch subtype {
@@ -284,7 +336,7 @@ enum EncodingPipeline {
 /// file length. The continuation is resumed exactly once on success, failure
 /// or cancellation.
 private final class EncodingCoordinator: @unchecked Sendable {
-    private enum PumpKind { case video, audio }
+    fileprivate enum PumpKind { case video, audio }
 
     private final class TrackPump {
         let kind: PumpKind
@@ -517,7 +569,7 @@ private final class EncodingCoordinator: @unchecked Sendable {
             }
             reader.add(videoOutput)
 
-            let settings = try makeVideoOutputSettings()
+            let settings = try makeVideoOutputSettings(writer: writer)
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else {
@@ -561,7 +613,7 @@ private final class EncodingCoordinator: @unchecked Sendable {
                     AVNumberOfChannelsKey: channels,
                     AVEncoderBitRateKey: bitrateKbps * 1000,
                 ]
-                guard AVAssetWriter.canApply(outputSettings: audioSettings, forMediaType: .audio) else {
+                guard writer.canApply(outputSettings: audioSettings, forMediaType: .audio) else {
                     throw JobFailure(code: "AUDIO_SETTINGS_UNSUPPORTED", message: "AVAssetWriter rejected the AAC settings.", retryable: false)
                 }
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
@@ -618,7 +670,7 @@ private final class EncodingCoordinator: @unchecked Sendable {
         return composition
     }
 
-    private func makeVideoOutputSettings() throws -> [String: Any] {
+    private func makeVideoOutputSettings(writer: AVAssetWriter) throws -> [String: Any] {
         let isHEVC = plan.outputCodec == "hevc"
         let codecType: AVVideoCodecType = isHEVC ? .hevc : .h264
         var compression: [String: Any] = [
@@ -626,24 +678,22 @@ private final class EncodingCoordinator: @unchecked Sendable {
             AVVideoMaxKeyFrameIntervalKey: max(1, Int((plan.effectiveFPS * 2).rounded())),
             AVVideoExpectedSourceFrameRateKey: Int(plan.effectiveFPS.rounded()),
         ]
-        compression[AVVideoProfileLevelKey] = isHEVC
-            ? AVVideoProfileLevelHEVCMainAutoLevel
-            : AVVideoProfileLevelH264HighAutoLevel
+        // AVFoundation has no HEVC profile-level constant in this SDK; H.264
+        // High is safe for iOS playback. HEVC uses the encoder default profile.
+        if !isHEVC {
+            compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+        }
 
-        var settings: [String: Any] = [
+        let settings: [String: Any] = [
             AVVideoCodecKey: codecType,
             AVVideoWidthKey: plan.target.width,
             AVVideoHeightKey: plan.target.height,
             AVVideoCompressionPropertiesKey: compression,
         ]
-        if let specification = CapabilitiesService.encoderSpecification(
-            mode: plan.hardwareMode,
-            requireHardware: plan.job.requireHardware
-        ) {
-            requestedHardware = true
-            settings[AVVideoEncoderSpecificationKey] = specification
-        }
-        guard AVAssetWriter.canApply(outputSettings: settings, forMediaType: .video) else {
+        // On iOS, AVAssetWriter chooses the hardware VideoToolbox encoder when
+        // one is available; AVVideoEncoderSpecificationKey is macOS-only.
+        requestedHardware = plan.hardwareMode != .off
+        guard writer.canApply(outputSettings: settings, forMediaType: .video) else {
             throw JobFailure(
                 code: "ENCODER_SETTINGS_UNSUPPORTED",
                 message: "This device rejected \(plan.outputCodec.uppercased()) at \(plan.target.width)x\(plan.target.height) with the requested bitrate.",

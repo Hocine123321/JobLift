@@ -43,6 +43,7 @@ class WorkerCapabilities(BaseModel):
     preferred_codec: Literal["h264", "hevc"] | None = None
     hardware_only: bool = False
     hardware_encoding_mode: Literal["prefer", "require", "off"] = "prefer"
+    preferred_codec: Literal["h264", "hevc"] | None = None
     thermal_state: str | None = None
     low_power_mode: bool = False
     device_model: str | None = None

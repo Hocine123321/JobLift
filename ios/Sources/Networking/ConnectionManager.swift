@@ -97,7 +97,7 @@ final class ConnectionManager: ObservableObject {
             self.serverInfo = response.server
             self.client = APIClient(baseURL: address, token: response.token)
             self.phase = .connecting
-            self.authMessage = "Paired · token stored"
+            self.authMessage = "Paired, token stored"
             self.lastError = nil
             return true
         } catch let error as APIError {
@@ -162,7 +162,7 @@ final class ConnectionManager: ObservableObject {
             if let url = baseURL { defaults.set(url.absoluteString, forKey: Keys.serverURL) }
             defaults.set(me.server.name, forKey: Keys.serverName)
             phase = me.worker.online ? .connected : .connecting
-            authMessage = "Paired · token accepted"
+            authMessage = "Paired, token accepted"
             lastError = nil
             return true
         } catch let error as APIError {
@@ -172,13 +172,13 @@ final class ConnectionManager: ObservableObject {
                 lastError = "The PC no longer accepts this worker token. Pair again."
             } else {
                 phase = .disconnected
-                authMessage = "Paired · server unreachable"
+                authMessage = "Paired, server unreachable"
                 lastError = error.localizedDescription
             }
             return false
         } catch {
             phase = .disconnected
-            authMessage = "Paired · server unreachable"
+            authMessage = "Paired, server unreachable"
             lastError = error.localizedDescription
             return false
         }
@@ -192,14 +192,14 @@ final class ConnectionManager: ObservableObject {
             serverName = server.name
         }
         phase = .connected
-        authMessage = "Paired · token accepted"
+        authMessage = "Paired, token accepted"
         lastError = nil
     }
 
     func markDisconnected(_ message: String) {
         if isPaired {
             phase = .disconnected
-            authMessage = "Paired · server unreachable"
+            authMessage = "Paired, server unreachable"
         } else {
             phase = .disconnected
             authMessage = "Not paired"
@@ -260,7 +260,7 @@ final class ConnectionManager: ObservableObject {
         serverName = storedName
         client = APIClient(baseURL: url, token: token)
         phase = .connecting
-        authMessage = "Paired · not checked yet"
+        authMessage = "Paired, not checked yet"
     }
 
     private enum Keys {

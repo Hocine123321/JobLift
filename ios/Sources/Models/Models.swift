@@ -108,16 +108,19 @@ enum HardwareEncodingMode: String, CaseIterable, Codable, Identifiable {
     var label: String {
         switch self {
         case .prefer: return "Prefer hardware"
-        case .require: return "Hardware only"
-        case .off: return "Software only"
+        case .require: return "Require hardware"
+        case .off: return "No hardware gate"
         }
     }
 
     var detail: String {
         switch self {
-        case .prefer: return "Request VideoToolbox hardware encoders, with a software fallback when settings allow it."
-        case .require: return "Only claim jobs when a hardware encoder exists for the requested codec."
-        case .off: return "Do not request hardware encoders. Much slower and not recommended."
+        case .prefer:
+            return "Accept H.264 or HEVC jobs whenever an encoder exists. iOS selects the hardware encoder when it can."
+        case .require:
+            return "Only claim a job when the runtime VideoToolbox encoder list reports hardware encoding for that codec."
+        case .off:
+            return "Ignore hardware capability when routing. The writer still uses whatever encoder iOS selects."
         }
     }
 }
@@ -179,10 +182,10 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .dashboard: return "square.grid.2x2"
-        case .jobs: return "list.bullet.rectangle"
-        case .connection: return "antenna.radiowaves.left.and.right"
-        case .settings: return "slider.horizontal.3"
+        case .dashboard: return "waveform.path.ecg"
+        case .jobs: return "film.stack"
+        case .connection: return "network"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -220,6 +223,16 @@ enum Format {
         if seconds < 60 { return String(format: "%.0fs", seconds) }
         if seconds < 3600 { return String(format: "%dm %02ds", Int(seconds) / 60, Int(seconds) % 60) }
         return String(format: "%dh %02dm", Int(seconds) / 3600, (Int(seconds) % 3600) / 60)
+    }
+
+    /// HH:MM:SS for render timecode; video editors read this faster than percent.
+    static func timecode(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return "--:--:--" }
+        let total = Int(seconds.rounded(.down))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        return String(format: "%02d:%02d:%02d", hours, minutes, secs)
     }
 
     static func speed(_ value: Double?) -> String {

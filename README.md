@@ -1,26 +1,221 @@
-# RenderNode
+# RenderNode / JobLift
 
-RenderNode pairs a PC-side job server with an iOS worker app. The server exposes a local HTTP API and Python SDK; the iOS app contains networking, device-capability, and media-encoding components for working jobs on an iPhone or iPad.
+Turn an iPhone into a hardware-accelerated video encoding worker for a PC.
 
-## Components
+The PC runs a small FastAPI server and stays the master: it pairs workers, owns
+the job queue and files, leases one job at a time and verifies results. The
+iPhone runs **JobLift**, a native SwiftUI app that downloads the input, validates
+it, encodes with AVFoundation/VideoToolbox through `AVAssetWriter`, verifies the
+output, and uploads it back.
 
-- `server/` — Python 3.11+ API server and SDK. See [server/README.md](server/README.md) for installation, pairing, API, and usage details.
-- `ios/` — Xcode project for the iOS app (`RenderNode.xcodeproj`, scheme `RenderNode`).
-- `.github/workflows/ci.yml` — server test matrix, iOS simulator test/build, and unsigned device IPA artifact.
+```
+AI agent / render pipeline ── SDK or HTTP ──┐
+                                             ▼
+                                  ┌─────────────────────┐
+                                  │  FastAPI on the PC  │
+                                  │  SQLite queue       │
+                                  │  pairing + leases   │
+                                  │  input/output store │
+                                  └──────────┬──────────┘
+                                             │ Bonjour + REST over LAN
+                                             │ resumable byte transfers
+                                  ┌──────────▼──────────┐
+                                  │  JobLift on iPhone  │
+                                  │  AVAssetReader      │
+                                  │  VideoToolbox       │
+                                  │  AVAssetWriter      │
+                                  │  AVFoundation probe │
+                                  └─────────────────────┘
+```
 
-## Server quick start
+## Repository layout
+
+```
+server/                     FastAPI server, Python SDK, examples and tests
+  rendernode/               api, workers, jobs, storage, models
+  tests/                    70 protocol/unit/SDK tests
+  examples/                 delegate.py, e2e_live.py, node_agent.mjs
+ios/
+  RenderNode.xcodeproj      Xcode project (target RenderNode, app name JobLift)
+  Sources/App               app entry point and visual system
+  Sources/Dashboard         worker dashboard
+  Sources/Jobs              worker engine, job runner, history, jobs screen
+  Sources/Networking        API client, Bonjour discovery, resumable transfers
+  Sources/Encoding          capabilities, validation, pipeline, output verifier
+  Sources/Settings          settings, pairing/connection screens
+  Resources/Info.plist      Bonjour, local network and ATS configuration
+  Tests/                    XCTest unit tests for pure logic
+```
+
+## Quick start
+
+### 1. Run the PC server
+
+Python 3.11+ on Linux, Windows or macOS:
 
 ```bash
 cd server
 python -m venv .venv
+# Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
-# Windows: .venv\\Scripts\\activate
-python -m pip install -r requirements-dev.txt
+pip install -r requirements.txt
 python -m rendernode serve
 ```
 
-## iOS build
+It prints the LAN URL, the agent API token and the data directory. State lives
+in `~/.rendernode` by default. The server advertises `_rendernode._tcp.local.`
+with Bonjour and never opens a public tunnel or router port.
 
-Open `ios/RenderNode.xcodeproj` in Xcode and select the shared `RenderNode` scheme. CI builds without code signing and uploads the unsigned IPA as a workflow artifact; it is not an App Store-ready signed release.
+### 2. Pair the iPhone
 
-The supplied archive is missing eight Swift files still referenced by the Xcode project: the app entry point, theme, worker coordinator, four UI screens, and the iOS test source. Restore those files before expecting the iOS simulator test or build jobs to pass.
+```bash
+python -m rendernode pair
+```
+
+Enter the six-digit code in **JobLift → Connection**. The app discovers the PC
+automatically, or you can type `192.168.1.20:8765`. Pairing codes are single-use,
+expire after ten minutes, are accepted only from private LAN addresses and are
+rate limited per IP. The worker token is stored in the iOS Keychain; the PC
+stores only its hash.
+
+### 3. Install the app on the iPhone
+
+The project builds for the simulator and for devices without a signing identity:
+
+```bash
+xcodebuild build -project ios/RenderNode.xcodeproj -scheme RenderNode \
+  -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO
+```
+
+CI produces `JobLift-unsigned.ipa` from the same command. Install it with your
+preferred sideloading route (Xcode with your team, Sideloadly/AltStore with an
+Apple ID, or TestFlight if you have a paid developer account). **The app has to
+run on the physical iPhone to be useful as a worker**; the simulator cannot
+encode for your LAN and its encoder support differs from a device.
+
+### 4. Delegate a job
+
+```python
+from rendernode import RenderNodeClient
+
+client = RenderNodeClient("http://192.168.1.100:8765")
+job = client.submit(
+    input_file="video.mp4",
+    codec="hevc",
+    resolution="1080p",
+    quality="high",
+)
+result = client.wait(job.id)   # downloads and verifies the output
+print(result.output_file)
+```
+
+Or from the command line:
+
+```bash
+cd server
+python examples/delegate.py video.mp4 --server http://192.168.1.100:8765 \
+  --codec hevc --resolution 1080p --quality high
+```
+
+`examples/node_agent.mjs` is a dependency-free Node.js version. The complete
+HTTP API, job specification and SDK reference are in [server/README.md](server/README.md).
+
+## What the iPhone validates before accepting work
+
+- Job spec: codec, resolution, FPS, bitrate/quality, audio mode, hardware
+  requirement and contradictions.
+- Downloaded size and SHA-256 against the PC's declaration.
+- AVFoundation readability, playability, duration and tracks.
+- Runtime VideoToolbox capability list (H.264/HEVC encode, hardware encode and
+  decode support) — never a hard-coded device assumption.
+- HDR input: rejected for SDR encoding instead of silently tone-mapping; a
+  `copy` remux preserves it.
+- More than one audio track, or a multichannel source for AAC, is rejected
+  rather than silently dropped or downmixed.
+- `audio: copy` with a codec that cannot live in MP4 is rejected.
+- The configured maximum resolution, storage headroom, thermal state, battery,
+  network type and the Wi-Fi-only setting.
+
+## Output integrity
+
+Encoding writes to a partial file. The file is only uploaded after:
+
+1. `AVAssetWriter` reports `completed` and no reader/writer error.
+2. An `AVURLAsset` probe confirms playable duration, video codec, dimensions and
+   expected audio.
+3. A streaming SHA-256 and size are computed and then checked by the PC after a
+   chunked upload.
+
+The PC verifies the whole-file SHA-256 **and** MP4 structure before marking a job
+completed. Progress comes from appended media timestamps and transferred bytes,
+never simulated.
+
+## Reliability model
+
+- Jobs carry a 30–60 s lease, lease token and heartbeat. Every worker call is
+  fenced by the lease; stale or expired attempts get `410` and can never
+  complete a reassigned job.
+- Expired leases are requeued automatically (with attempt limits); cancel is
+  cooperative for active jobs and immediate for queued ones; retry creates a
+  new job linked with `retry_of`.
+- Output uploads are chunked and resumable; chunks are indexed and a lost
+  response can be retried without restarting the whole file.
+- Input downloads resume with HTTP `Range`.
+- If iOS suspends the app, the worker cannot keep encoding. A short background
+  task allows a checkpoint/release; if the process is suspended or killed, the
+  server requeues the job when the lease expires. Background encoding is not
+  promised.
+- Thermal `.critical` and low battery release active work; `.serious` stops new
+  leases. The screen-awake setting applies only in the foreground.
+
+## Tests and CI
+
+```bash
+cd server
+pip install -r requirements-dev.txt
+python -m pytest -q          # 70 passed
+```
+
+The iOS tests cover geometry, address normalization, SHA-256, chunk resume and
+formatting:
+
+```bash
+xcodebuild test -project ios/RenderNode.xcodeproj -scheme RenderNode \
+  -destination 'platform=iOS Simulator,name=iPhone 16'
+```
+
+The GitHub Actions workflow runs server tests on Ubuntu/Windows/macOS with
+Python 3.11/3.12, the iOS simulator tests, an unsigned device build and an
+unsigned IPA artifact.
+
+## Honest limitations
+
+- **Physical-device hardware encoding is not exercised by CI.** The simulator
+  uses the host's media stack and may not expose a hardware encoder. A true
+  end-to-end run needs the iPhone on the same LAN as the server; then use
+  `server/examples/e2e_live.py`.
+- **`AVAssetWriter` on iOS does not provide a public per-writer “require
+  hardware” switch.** Capabilities are queried from VideoToolbox and jobs that
+  require hardware are only accepted when a hardware encoder is reported; the
+  writer still chooses the encoder internally. “Hardware only” is therefore a
+  strong preference plus validation, not a kernel guarantee.
+- **No HDR tone mapping, multi-track audio, multi-source muxing, DRM or
+  subtitles.** Unsupported inputs fail with a typed error instead of producing a
+  quietly broken file.
+- **No TLS on the LAN.** Tokens protect the API and pairing is LAN-only, but
+  traffic is plain HTTP; do not expose the port to the internet.
+- **Quality presets are bitrate targets**, not CRF, because AVFoundation does not
+  expose constant-quality video encoding.
+- One input and one active job per iPhone.
+
+## Security
+
+- Worker tokens are 256-bit random secrets, stored hashed on the PC and in the
+  Keychain on the phone; agent tokens are separate.
+- Pairing codes are one-time, expiring, private-network-only and rate limited.
+- Uploads are size-limited, chunk-indexed, checksum-verified and structurally
+  validated; filenames are sanitized and media is addressed by server-generated
+  IDs, not client paths.
+- Local-file input is disabled unless `--allow-local-input` and an input root are
+  configured.
+- No API endpoint executes shell commands.

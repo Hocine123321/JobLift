@@ -243,12 +243,16 @@ class HttpFakeWorker:
         self.fail_with = fail_with
         self.stop = False
         self.thread = None
+        self.ready = None
 
     def start(self) -> "HttpFakeWorker":
         import threading
 
+        self.ready = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
+        if not self.ready.wait(timeout=10):
+            raise AssertionError("fake worker did not register in time")
         return self
 
     def join(self, timeout: float = 10.0) -> None:
@@ -279,6 +283,8 @@ class HttpFakeWorker:
                 headers=self.headers,
             )
             reg.raise_for_status()
+            if self.ready is not None:
+                self.ready.set()
             last_seen_job = time.monotonic()
             while not self.stop:
                 response = http.post("/api/jobs/next", json={"wait_seconds": 0.3}, headers=self.headers)

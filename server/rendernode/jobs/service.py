@@ -363,7 +363,7 @@ class JobService:
                     ?, 'queued', ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, 0, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, 0, 'queued', 0, ?,
+                    ?, 0, 'queued', 0, 0, ?,
                     ?, ?, ?, ?
                 )
                 """,
@@ -493,12 +493,13 @@ class JobService:
             if row is None:
                 return None
             lease_token = new_secret(24)
-            lease_expires = ts + self.settings.lease_seconds
+            lease_expires_at = ts + self.settings.lease_seconds
             connection.execute(
                 """
                 UPDATE jobs SET
                     state = 'claimed', worker_id = ?, lease_token_hash = ?, lease_expires_at = ?,
-                    stage = 'claimed', stage_progress = 0, progress = 0, updated_at = ?
+                    stage = 'claimed', stage_progress = 0, progress = 0, queue_released = 0,
+                    updated_at = ?
                 WHERE id = ? AND state = 'queued'
                 """,
                 (worker_id, hash_secret(lease_token), lease_expires_at, ts, row["id"]),

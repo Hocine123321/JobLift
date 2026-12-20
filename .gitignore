@@ -16,7 +16,10 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+server/.venv/
+server/.venv-ci/
 .pytest_cache/
+*.egg-info/
 
 # Local tooling metadata
 .freemilk/

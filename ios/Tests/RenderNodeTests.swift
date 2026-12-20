@@ -1,0 +1,131 @@
+import XCTest
+import CoreGraphics
+@testable import RenderNode
+
+final class RenderNodeTests: XCTestCase {
+    func testServerAddressNormalization() {
+        XCTAssertEqual(normalizeServerAddress("192.168.1.20")?.absoluteString, "http://192.168.1.20:8765")
+        XCTAssertEqual(normalizeServerAddress("192.168.1.20:9000")?.absoluteString, "http://192.168.1.20:9000")
+        XCTAssertEqual(normalizeServerAddress("http://pc.local:8765")?.absoluteString, "http://pc.local:8765")
+        XCTAssertNil(normalizeServerAddress(""))
+        XCTAssertNil(normalizeServerAddress("not an address"))
+        XCTAssertNil(normalizeServerAddress("ftp://192.168.1.20"))
+        XCTAssertEqual(normalizeServerAddress("http://192.168.1.20:8765/some/path")?.path, "")
+    }
+
+    func testServerAddressLabel() {
+        let url = URL(string: "http://192.168.1.20:8765")
+        XCTAssertEqual(serverAddressLabel(url), "192.168.1.20:8765")
+        XCTAssertEqual(serverAddressLabel(nil), "Not connected")
+    }
+
+    func testTargetGeometryLandscape() throws {
+        let geometry = try JobValidation.targetGeometry(
+            resolution: "720p",
+            naturalSize: CGSize(width: 1920, height: 1080),
+            preferredTransform: .identity,
+            allowUpscale: false
+        )
+        XCTAssertEqual(geometry.width, 1280)
+        XCTAssertEqual(geometry.height, 720)
+        XCTAssertEqual(geometry.scale, 2.0 / 3.0, accuracy: 0.0001)
+        XCTAssertEqual(geometry.offsetX, 0, accuracy: 0.5)
+        XCTAssertEqual(geometry.offsetY, 0, accuracy: 0.5)
+    }
+
+    func testTargetGeometryPortraitPresetSwapsEdges() throws {
+        let geometry = try JobValidation.targetGeometry(
+            resolution: "1080p",
+            naturalSize: CGSize(width: 1920, height: 1080),
+            preferredTransform: CGAffineTransform(rotationAngle: .pi / 2),
+            allowUpscale: true
+        )
+        XCTAssertEqual(geometry.width, 1080)
+        XCTAssertEqual(geometry.height, 1920)
+    }
+
+    func testTargetGeometryDoesNotUpscaleByDefault() throws {
+        let geometry = try JobValidation.targetGeometry(
+            resolution: "1080p",
+            naturalSize: CGSize(width: 640, height: 360),
+            preferredTransform: .identity,
+            allowUpscale: false
+        )
+        XCTAssertEqual(geometry.width, 1920)
+        XCTAssertEqual(geometry.height, 1080)
+        XCTAssertEqual(geometry.scale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(geometry.offsetX, 640, accuracy: 0.5)
+        XCTAssertEqual(geometry.offsetY, 360, accuracy: 0.5)
+    }
+
+    func testTargetGeometryRejectsInvalidResolution() {
+        XCTAssertThrowsError(
+            try JobValidation.targetGeometry(
+                resolution: "1921x1080",
+                naturalSize: CGSize(width: 1920, height: 1080),
+                preferredTransform: .identity,
+                allowUpscale: false
+            )
+        )
+    }
+
+    func testSHA256OfData() {
+        XCTAssertEqual(
+            SHA256Accumulator.hex(of: Data("abc".utf8)),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        )
+    }
+
+    func testSHA256OfFile() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rendernode-test-\(UUID().uuidString).bin")
+        try Data(repeating: 0xAB, count: 100_000).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (hash, size) = try SHA256Accumulator.hex(ofFileAt: url)
+        XCTAssertEqual(size, 100_000)
+        XCTAssertEqual(hash.count, 64)
+    }
+
+    func testMissingIndicesCollapsesRanges() {
+        let ranges = [
+            UploadStatus.ChunkRange(start: 1, end: 2),
+            UploadStatus.ChunkRange(start: 5, end: 5),
+        ]
+        XCTAssertEqual(
+            FileTransferService.missingIndices(ranges: ranges, chunkCount: 8, receivedChunks: 5),
+            [1, 2, 5]
+        )
+        XCTAssertEqual(
+            FileTransferService.missingIndices(ranges: [], chunkCount: 4, receivedChunks: 4),
+            []
+        )
+        XCTAssertEqual(
+            FileTransferService.missingIndices(ranges: [], chunkCount: 4, receivedChunks: 1),
+            [0, 1, 2, 3]
+        )
+        XCTAssertEqual(
+            FileTransferService.missingIndices(
+                ranges: [UploadStatus.ChunkRange(start: 3, end: 99)],
+                chunkCount: 5,
+                receivedChunks: 3
+            ),
+            [3, 4]
+        )
+    }
+
+    func testResolutionPresets() throws {
+        XCTAssertNil(try JobValidation.resolutionEdges(for: "source"))
+        XCTAssertEqual(try JobValidation.resolutionEdges(for: "1080p")?.long, 1920)
+        XCTAssertEqual(try JobValidation.resolutionEdges(for: "1080p")?.short, 1080)
+        XCTAssertEqual(try JobValidation.resolutionEdges(for: "1280x720")?.long, 1280)
+        XCTAssertThrowsError(try JobValidation.resolutionEdges(for: "999p"))
+    }
+
+    func testFormatting() {
+        XCTAssertEqual(Format.percent(0.456), "46%")
+        XCTAssertEqual(Format.percent(1.5), "100%")
+        XCTAssertEqual(Format.speed(2.345), "2.35x")
+        XCTAssertEqual(Format.eta(45), "45s")
+        XCTAssertEqual(Format.eta(125), "2m 05s")
+    }
+}

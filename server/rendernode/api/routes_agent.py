@@ -157,7 +157,12 @@ def cancel_job(request: Request, job_id: str, caller: Caller = Depends(require_a
 
 @router.post("/jobs/{job_id}/retry", status_code=201)
 def retry_job(request: Request, job_id: str, caller: Caller = Depends(require_any)) -> dict:
-    job = request.app.state.jobs.retry(job_id)
+    services = request.app.state
+    if caller.role == "worker":
+        current = services.jobs.get(job_id)
+        if current["worker_id"] not in (None, caller.worker["id"]):
+            raise ApiError(403, "FORBIDDEN", "workers can only retry their own jobs")
+    job = services.jobs.retry(job_id)
     return job_to_dict(job)
 
 

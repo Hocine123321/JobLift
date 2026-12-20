@@ -155,20 +155,6 @@ enum CapabilitiesService {
         )
     }
 
-    /// VideoToolbox encoder specification for AVAssetWriter output settings.
-    static func encoderSpecification(mode: HardwareEncodingMode, requireHardware: Bool) -> [String: Any]? {
-        if mode == .off && !requireHardware {
-            return nil
-        }
-        var specification: [String: Any] = [:]
-        if requireHardware || mode == .require {
-            specification[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String] = true
-        } else if mode == .prefer {
-            specification[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String] = true
-        }
-        return specification.isEmpty ? nil : specification
-    }
-
     static func appVersion() -> String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
     }

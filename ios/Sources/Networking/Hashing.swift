@@ -14,7 +14,7 @@ struct SHA256Accumulator {
         defer { try? handle.close() }
         var total: Int64 = 0
         while autoreleasepool(invoking: {
-            guard let block = try? handle.read(upToCount: 4 * 1024 * 1024), let block, !block.isEmpty else {
+            guard let block = try? handle.read(upToCount: 4 * 1024 * 1024), !block.isEmpty else {
                 return false
             }
             hasher.update(data: block)

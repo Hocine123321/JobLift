@@ -287,7 +287,7 @@ enum FileTransferService {
         }
         try destinationHandle.seekToEnd()
         while autoreleasepool(invoking: {
-            guard let block = try? sourceHandle.read(upToCount: 1024 * 1024), let block, !block.isEmpty else {
+            guard let block = try? sourceHandle.read(upToCount: 1024 * 1024), !block.isEmpty else {
                 return false
             }
             do {

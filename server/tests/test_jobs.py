@@ -427,14 +427,17 @@ def test_jobs_list_and_delete(client):
 
 def test_worker_job_list_includes_queue_and_own_jobs(client):
     upload = upload_input(client, INPUT)
-    queued = submit_job(client, upload_id=upload["upload_id"])
+    first = submit_job(client, upload_id=upload["upload_id"])
+    second = submit_job(client, upload_id=upload["upload_id"])
     phone_a = setup_worker(client, "Phone A")
     phone_b = setup_worker(client, "Phone B")
     claimed = claim(client, phone_a)
+    remaining = second if claimed["id"] == first["id"] else first
+    assert remaining["id"] != claimed["id"]
     listed_a = client.get("/api/jobs", headers=phone_a["headers"]).json()["jobs"]
     listed_b = client.get("/api/jobs", headers=phone_b["headers"]).json()["jobs"]
     ids_a = {item["id"] for item in listed_a}
     ids_b = {item["id"] for item in listed_b}
-    assert queued["id"] in ids_a and claimed["id"] in ids_a
+    assert remaining["id"] in ids_a and claimed["id"] in ids_a
     assert claimed["id"] not in ids_b
-    assert queued["id"] in ids_b
+    assert remaining["id"] in ids_b
