@@ -14,6 +14,7 @@ from ..schemas import InputUploadInitRequest, JobCreateRequest
 from ..security import sanitize_filename
 from ..serializers import job_to_dict
 from ..storage.files import file_stream_response
+from ..storage.media import OUTPUT_MEDIA_TYPES
 from .deps import Caller, read_chunk_body, require_agent, require_any
 
 router = APIRouter()
@@ -190,10 +191,11 @@ def download_output(
     path = Path(str(row["output_path"]))
     if not path.is_file():
         raise ApiError(410, "OUTPUT_GONE", "the output file is missing from server storage")
+    output_kind = str(row["output_kind"] or "mp4")
     return file_stream_response(
         path,
         filename=str(row["output_name"]),
-        media_type="video/mp4",
+        media_type=OUTPUT_MEDIA_TYPES.get(output_kind, "application/octet-stream"),
         range_header=request.headers.get("range"),
         etag=row["output_sha256"],
     )

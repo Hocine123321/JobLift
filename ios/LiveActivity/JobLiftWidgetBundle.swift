@@ -23,7 +23,7 @@ struct JobActivityWidget: Widget {
                     ExpandedLeading(attributes: context.attributes, state: context.state)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    ExpandedTrailing(state: context.state)
+                    ExpandedTrailing(attributes: context.attributes, state: context.state)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     ExpandedBottom(attributes: context.attributes, state: context.state)
@@ -90,16 +90,28 @@ private struct LockScreenJobView: View {
     private var activeBody: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(JobActivityFormat.timecode(state.encodedSeconds))
-                    .font(.system(size: 24, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(LiveTheme.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text("of \(JobActivityFormat.timecode(state.totalSeconds))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(LiveTheme.textTertiary)
-                    .lineLimit(1)
+                if attributes.isWebJob {
+                    Text(attributes.kindTitle)
+                        .font(.system(size: 15, weight: .medium, design: .monospaced))
+                        .foregroundStyle(LiveTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text(state.phase.label)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(LiveTheme.textTertiary)
+                        .lineLimit(1)
+                } else {
+                    Text(JobActivityFormat.timecode(state.encodedSeconds))
+                        .font(.system(size: 24, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(LiveTheme.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Text("of \(JobActivityFormat.timecode(state.totalSeconds))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(LiveTheme.textTertiary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 4)
                 Text(JobActivityFormat.percent(state.overall))
                     .font(.system(size: 19, weight: .medium, design: .monospaced))
@@ -107,15 +119,22 @@ private struct LockScreenJobView: View {
                     .foregroundStyle(LiveTheme.accent)
             }
 
-            StageRailView(phase: state.phase)
+            StageRailView(phase: state.phase, jobType: attributes.jobType)
 
             HStack(spacing: 8) {
-                Text(JobActivityFormat.speed(state.speed))
-                Text("·")
-                Text("\(JobActivityFormat.eta(state.etaSeconds)) left")
-                Spacer(minLength: 4)
-                Text("\(attributes.codec) · \(attributes.resolution)")
-                    .foregroundStyle(LiveTheme.textTertiary)
+                if attributes.isWebJob {
+                    Text(state.phase.label)
+                    Spacer(minLength: 4)
+                    Text(attributes.detailLine)
+                        .foregroundStyle(LiveTheme.textTertiary)
+                } else {
+                    Text(JobActivityFormat.speed(state.speed))
+                    Text("·")
+                    Text("\(JobActivityFormat.eta(state.etaSeconds)) left")
+                    Spacer(minLength: 4)
+                    Text(attributes.detailLine)
+                        .foregroundStyle(LiveTheme.textTertiary)
+                }
             }
             .font(.system(size: 10, weight: .medium, design: .monospaced))
             .foregroundStyle(LiveTheme.textSecondary)
@@ -133,13 +152,20 @@ private struct LockScreenJobView: View {
     private var terminalBody: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(JobActivityFormat.timecode(state.encodedSeconds))
-                    .font(.system(size: 22, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(LiveTheme.textPrimary)
-                    .lineLimit(1)
+                if attributes.isWebJob {
+                    Text(attributes.kindTitle)
+                        .font(.system(size: 18, weight: .medium, design: .monospaced))
+                        .foregroundStyle(LiveTheme.textPrimary)
+                        .lineLimit(1)
+                } else {
+                    Text(JobActivityFormat.timecode(state.encodedSeconds))
+                        .font(.system(size: 22, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(LiveTheme.textPrimary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 4)
-                Text("\(attributes.codec) · \(attributes.resolution)")
+                Text(attributes.detailLine)
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(LiveTheme.textTertiary)
             }
@@ -177,6 +203,7 @@ private struct ExpandedLeading: View {
 }
 
 private struct ExpandedTrailing: View {
+    let attributes: JobActivityAttributes
     let state: JobActivityAttributes.ContentState
 
     var body: some View {
@@ -186,9 +213,19 @@ private struct ExpandedTrailing: View {
                     .font(.system(size: 15, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(LiveTheme.accent)
-                Text(JobActivityFormat.timecode(state.encodedSeconds))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(LiveTheme.textTertiary)
+                if attributes.isWebJob {
+                    Text(state.phase.label)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(LiveTheme.textTertiary)
+                } else {
+                    Text(JobActivityFormat.timecode(state.encodedSeconds))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(LiveTheme.textTertiary)
+                }
+            } else if attributes.isWebJob {
+                Text(state.phase.label)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(phaseTint(for: state.phase))
             } else {
                 Text(JobActivityFormat.timecode(state.encodedSeconds))
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
@@ -207,11 +244,15 @@ private struct ExpandedBottom: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if state.isActive {
-                StageRailView(phase: state.phase)
+                StageRailView(phase: state.phase, jobType: attributes.jobType)
                 HStack(spacing: 6) {
-                    Text(JobActivityFormat.speed(state.speed))
-                    Text("·")
-                    Text("\(JobActivityFormat.eta(state.etaSeconds)) left")
+                    if attributes.isWebJob {
+                        Text(state.phase.label)
+                    } else {
+                        Text(JobActivityFormat.speed(state.speed))
+                        Text("·")
+                        Text("\(JobActivityFormat.eta(state.etaSeconds)) left")
+                    }
                     Spacer(minLength: 4)
                     if let note = state.note {
                         Text(note)
@@ -223,11 +264,11 @@ private struct ExpandedBottom: View {
                 .lineLimit(1)
             } else {
                 HStack(spacing: 6) {
-                    Text(state.note ?? "\(attributes.codec) · \(attributes.resolution)")
+                    Text(state.note ?? attributes.detailLine)
                         .foregroundStyle(phaseTint(for: state.phase))
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text("\(attributes.codec) · \(attributes.resolution)")
+                    Text(attributes.detailLine)
                         .foregroundStyle(LiveTheme.textTertiary)
                         .lineLimit(1)
                 }
@@ -242,19 +283,35 @@ private struct ExpandedBottom: View {
 
 private struct StageRailView: View {
     let phase: JobActivityAttributes.ContentState.Phase
+    let jobType: String?
 
-    private let stages = ["Receive", "Encode", "Verify", "Upload"]
+    private var isWeb: Bool {
+        jobType == "web_shot" || jobType == "serve" || jobType == "view"
+    }
+
+    private var stages: [String] {
+        switch jobType {
+        case "web_shot": return ["Load", "Capture", "Upload"]
+        case "serve": return ["Load", "Serve", "Upload"]
+        case "view": return ["Open", "Capture", "Upload"]
+        default: return ["Receive", "Encode", "Verify", "Upload"]
+        }
+    }
+
+    private var activeIndex: Int {
+        isWeb ? phase.webStageIndex : phase.stageIndex
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 5) {
             ForEach(stages.indices, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 4) {
                     Rectangle()
-                        .fill(index <= phase.stageIndex ? LiveTheme.accent : LiveTheme.border)
+                        .fill(index <= activeIndex ? LiveTheme.accent : LiveTheme.border)
                         .frame(height: 2)
                     Text(stages[index])
-                        .font(.system(size: 9, weight: index == phase.stageIndex ? .medium : .regular))
-                        .foregroundStyle(index <= phase.stageIndex ? LiveTheme.textSecondary : LiveTheme.textTertiary)
+                        .font(.system(size: 9, weight: index == activeIndex ? .medium : .regular))
+                        .foregroundStyle(index <= activeIndex ? LiveTheme.textSecondary : LiveTheme.textTertiary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -265,7 +322,8 @@ private struct StageRailView: View {
 
 private func phaseTint(for phase: JobActivityAttributes.ContentState.Phase) -> Color {
     switch phase {
-    case .completed, .receiving, .encoding, .verifying, .uploading: return LiveTheme.accent
+    case .completed, .receiving, .loading, .capturing, .serving, .viewing, .encoding, .verifying, .uploading:
+        return LiveTheme.accent
     case .failed: return LiveTheme.danger
     case .interrupted, .canceled: return LiveTheme.warning
     }
@@ -274,6 +332,10 @@ private func phaseTint(for phase: JobActivityAttributes.ContentState.Phase) -> C
 private func iconName(for phase: JobActivityAttributes.ContentState.Phase) -> String {
     switch phase {
     case .receiving: return "arrow.down.circle"
+    case .loading: return "globe"
+    case .capturing: return "camera"
+    case .serving: return "server.rack"
+    case .viewing: return "eye"
     case .encoding: return "waveform.path.ecg"
     case .verifying: return "checkmark.shield"
     case .uploading: return "arrow.up.circle"

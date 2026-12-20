@@ -13,6 +13,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..config import Settings
 from ..db import Database, add_event, json_dumps, json_loads, now
@@ -37,6 +38,11 @@ from ..security import (
 )
 from ..serializers import audio_from_row, decode_fps, iso, job_to_dict, job_to_worker_payload
 from ..storage.files import compute_sha256
+from ..storage.media import (
+    MediaValidationError,
+    validate_output_file,
+    validate_zip_file,
+)
 from ..storage.uploads import UploadStore
 from .validation import NormalizedSpec, normalize_job_request
 
@@ -59,6 +65,14 @@ def _capabilities_can_run(capabilities: dict[str, Any], row: sqlite3.Row) -> boo
     and runtime encoder list; this filter simply avoids handing an H.264-only
     worker a HEVC or 4K job when another queued job would fit.
     """
+
+    job_type = str(row["job_type"])
+    if job_type == "web_shot":
+        return bool(capabilities.get("supports_shot", False))
+    if job_type == "serve":
+        return bool(capabilities.get("supports_serve", False))
+    if job_type == "view":
+        return bool(capabilities.get("supports_view", False))
 
     codec = str(row["codec"])
     if codec == "copy":
@@ -116,6 +130,8 @@ class JobService:
     ) -> tuple[bool, str | None, str | None]:
         """Check that a queued job's input is still usable before leasing it."""
 
+        if row["input_kind"] == "url":
+            return True, None, None
         if row["input_kind"] == "upload":
             upload = self.uploads.get(connection, str(row["input_upload_id"] or ""))
             if upload is None or upload["state"] != "complete":
@@ -197,15 +213,54 @@ class JobService:
         stem = stem[:60].strip(" ._") or "video"
         return f"{stem}_{codec}_{job_id[:6]}.mp4"
 
+    def _host_stem(self, url: str, fallback: str = "site") -> str:
+        host = urlsplit(url).hostname or fallback
+        stem = sanitize_filename(host, fallback=fallback)[:60].strip(" ._")
+        return stem or fallback
+
+    def _web_output_name(self, url: str, output_kind: str) -> str:
+        stem = self._host_stem(url)
+        extension = ".jpg" if output_kind == "jpeg" else f".{output_kind}"
+        return f"{stem}{extension}"
+
+    def _serve_output_name(self, input_name: str) -> str:
+        stem = sanitize_filename(
+            input_name.rsplit(".", 1)[0] if "." in input_name else input_name,
+            fallback="site",
+        )
+        stem = stem[:60].strip(" ._") or "site"
+        return f"{stem}-access.json"
+
     def _resolve_input(
-        self, connection: sqlite3.Connection, req: JobCreateRequest
+        self,
+        connection: sqlite3.Connection,
+        req: JobCreateRequest,
+        spec: NormalizedSpec,
     ) -> dict[str, Any]:
+        if req.job_type in ("web_shot", "view"):
+            url = str(spec.spec.get("url") or "")
+            if not url:
+                raise ApiError(422, "VALIDATION_ERROR", "a web job needs a url")
+            parsed = urlsplit(url)
+            host = parsed.hostname or "web"
+            path = parsed.path or "/"
+            return {
+                "input_kind": "url",
+                "input_upload_id": None,
+                "input_path": None,
+                "input_name": f"{host}{path}"[:300],
+                "input_size": 0,
+                "input_sha256": None,
+                "input_mtime_ns": None,
+            }
         if req.input_upload_id:
             upload = self.uploads.get(connection, req.input_upload_id)
             if upload is None or upload["kind"] != "input":
                 raise ApiError(422, "INPUT_NOT_FOUND", "input_upload_id does not name an input upload")
             if upload["state"] != "complete":
                 raise ApiError(409, "INPUT_NOT_READY", "input upload is not finalised yet")
+            if req.job_type == "serve" and not str(upload["filename"]).lower().endswith(".zip"):
+                raise ApiError(422, "INVALID_INPUT", "a serve job needs a .zip input upload")
             blob = self.uploads.blob_path(str(upload["id"]))
             if not blob.is_file():
                 raise ApiError(410, "INPUT_GONE", "input upload data is no longer stored")
@@ -262,16 +317,25 @@ class JobService:
         ts = now()
         job_id = _new_job_id()
         with self.db.transaction() as connection:
-            input_fields = self._resolve_input(connection, req)
-            output_name = spec.output_name or self._default_output_name(
-                input_fields["input_name"], spec.codec, job_id
-            )
+            input_fields = self._resolve_input(connection, req, spec)
+            if spec.output_name:
+                output_name = spec.output_name
+            elif spec.job_type == "web_shot":
+                output_name = self._web_output_name(str(spec.spec["url"]), spec.output_kind)
+            elif spec.job_type == "view":
+                output_name = self._web_output_name(str(spec.spec["url"]), "zip")
+            elif spec.job_type == "serve":
+                output_name = self._serve_output_name(input_fields["input_name"])
+            else:
+                output_name = self._default_output_name(
+                    input_fields["input_name"], spec.codec, job_id
+                )
             connection.execute(
                 """
                 INSERT INTO jobs(
                     id, state, job_type, codec, resolution, fps, quality, video_bitrate_kbps,
                     audio_json, priority, max_attempts, attempts, require_hardware,
-                    allow_upscale, metadata_json,
+                    allow_upscale, metadata_json, spec_json, output_kind,
                     input_kind, input_upload_id, input_path, input_name, input_size,
                     input_sha256, input_mtime_ns, output_name,
                     progress, stage, stage_progress, cancel_requested, retry_of,
@@ -279,8 +343,9 @@ class JobService:
                 ) VALUES (
                     ?, 'queued', ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, 0, ?, ?,
+                    ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, 0, 'queued', 0, 0, ?,
+                    0, 'queued', 0, 0, ?,
                     ?, ?, ?, ?
                 )
                 """,
@@ -298,6 +363,8 @@ class JobService:
                     1 if spec.require_hardware else 0,
                     1 if spec.allow_upscale else 0,
                     json_dumps(spec.metadata),
+                    json_dumps(spec.spec),
+                    spec.output_kind,
                     input_fields["input_kind"],
                     input_fields["input_upload_id"],
                     input_fields["input_path"],
@@ -322,7 +389,17 @@ class JobService:
         new_id = _new_job_id()
         with self.db.transaction() as connection:
             row = self._get_or_404(connection, job_id)
-            if row["input_kind"] == "upload":
+            if row["input_kind"] == "url":
+                input_fields = {
+                    "input_kind": "url",
+                    "input_upload_id": None,
+                    "input_path": None,
+                    "input_name": row["input_name"],
+                    "input_size": row["input_size"],
+                    "input_sha256": row["input_sha256"],
+                    "input_mtime_ns": None,
+                }
+            elif row["input_kind"] == "upload":
                 upload = self.uploads.get(connection, str(row["input_upload_id"]))
                 if upload is None or upload["state"] != "complete":
                     raise ApiError(409, "INPUT_GONE", "the original input upload is no longer available")
@@ -354,7 +431,7 @@ class JobService:
                 INSERT INTO jobs(
                     id, state, job_type, codec, resolution, fps, quality, video_bitrate_kbps,
                     audio_json, priority, max_attempts, attempts, require_hardware,
-                    allow_upscale, metadata_json,
+                    allow_upscale, metadata_json, spec_json, output_kind,
                     input_kind, input_upload_id, input_path, input_name, input_size,
                     input_sha256, input_mtime_ns, output_name,
                     progress, stage, stage_progress, cancel_requested, retry_of,
@@ -362,8 +439,9 @@ class JobService:
                 ) VALUES (
                     ?, 'queued', ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, 0, ?, ?,
+                    ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, 0, 'queued', 0, 0, ?,
+                    0, 'queued', 0, 0, ?,
                     ?, ?, ?, ?
                 )
                 """,
@@ -381,6 +459,8 @@ class JobService:
                     row["require_hardware"],
                     row["allow_upscale"],
                     row["metadata_json"],
+                    row["spec_json"],
+                    row["output_kind"],
                     input_fields["input_kind"],
                     input_fields["input_upload_id"],
                     input_fields["input_path"],
@@ -519,6 +599,12 @@ class JobService:
             row = self._require_lease(
                 connection, job_id, worker_id, lease_token, ("claimed", "processing", "uploading")
             )
+            if row["input_kind"] == "url":
+                raise ApiError(
+                    409,
+                    "NO_INPUT",
+                    "this job has a URL input; its parameters are in the job spec",
+                )
             if row["input_kind"] == "upload":
                 upload = self.uploads.get(connection, str(row["input_upload_id"]))
                 if upload is None or upload["state"] != "complete":
@@ -563,6 +649,10 @@ class JobService:
             row = self._require_lease(
                 connection, job_id, worker_id, lease_token, ("processing", "uploading")
             )
+            if req.served_url is not None and row["job_type"] != "serve":
+                raise ApiError(
+                    422, "INVALID_JOB", "served_url is only reported by serve jobs"
+                )
             progress_value = min(1.0, max(0.0, float(req.progress)))
             new_state = "uploading" if req.stage == "uploading" else row["state"]
             connection.execute(
@@ -574,6 +664,7 @@ class JobService:
                     speed = ?, eta_seconds = ?,
                     uploaded_bytes = COALESCE(?, uploaded_bytes),
                     output_bytes = COALESCE(?, output_bytes),
+                    served_url = COALESCE(?, served_url),
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -588,10 +679,13 @@ class JobService:
                     req.eta_seconds,
                     req.uploaded_bytes,
                     req.output_bytes,
+                    req.served_url,
                     ts,
                     job_id,
                 ),
             )
+            if req.served_url is not None and req.served_url != row["served_url"]:
+                add_event(connection, job_id, "served_url", {"url": req.served_url}, at=ts)
             updated = self._get_or_404(connection, job_id)
             return {
                 "job_id": job_id,
@@ -644,7 +738,7 @@ class JobService:
             UPDATE jobs SET state = 'queued', stage = 'queued', stage_progress = 0, progress = 0,
                 encoded_seconds = NULL, speed = NULL, eta_seconds = NULL, uploaded_bytes = NULL,
                 output_bytes = NULL, output_path = NULL, output_upload_id = NULL, output_size = NULL,
-                output_sha256 = NULL, worker_id = NULL, lease_token_hash = NULL,
+                output_sha256 = NULL, served_url = NULL, worker_id = NULL, lease_token_hash = NULL,
                 lease_expires_at = NULL, available_at = ?,
                 queue_released = CASE WHEN ? THEN 1 ELSE queue_released END,
                 updated_at = ?
@@ -739,9 +833,7 @@ class JobService:
         if expected_size > self.settings.max_output_bytes:
             raise ApiError(413, "OUTPUT_TOO_LARGE", "output is larger than max_output_bytes")
         expected_sha = validate_hex_sha256(req.sha256)
-        filename = sanitize_filename(req.filename, fallback="output.mp4")
-        if not filename.lower().endswith(".mp4"):
-            filename += ".mp4"
+        filename = sanitize_filename(req.filename, fallback="output")
         with self.db.transaction() as connection:
             job = self._require_lease(connection, job_id, worker_id, lease_token, ("processing", "uploading"))
             existing = self.uploads.list_for_job(connection, job_id, kind="output")
@@ -770,8 +862,7 @@ class JobService:
                             "resumed": True,
                         }
                     self.uploads.delete_upload(connection, str(item["id"]), remove_files=True)
-            if filename != job["output_name"]:
-                filename = str(job["output_name"])
+            filename = str(job["output_name"])
             upload = self.uploads.create(
                 connection,
                 kind="output",
@@ -890,19 +981,24 @@ class JobService:
                 "uploaded bytes do not match the declared SHA-256",
                 details={"expected": expected_sha, "actual": actual_sha},
             )
+        output_kind = str(self._get_or_404(connection, job_id)["output_kind"] or "mp4")
         try:
-            validate_mp4_file(part_path)
-        except MP4ValidationError as exc:
+            validate_output_file(part_path, output_kind)
+        except MediaValidationError as exc:
             self.uploads.update_state(connection, upload_id, "failed", actual_sha256=actual_sha)
             self.uploads.remove_part(upload_id)
             add_event(
                 connection,
                 job_id,
                 "output_invalid",
-                {"reason": exc.code, "message": exc.message},
+                {"reason": exc.code, "message": exc.message, "output_kind": output_kind},
                 at=now(),
             )
-            return upload, ApiError(422, exc.code, f"output failed MP4 validation: {exc.message}")
+            return upload, ApiError(
+                422,
+                exc.code,
+                f"output failed {output_kind.upper()} validation: {exc.message}",
+            )
         final_path = self.uploads.output_path(job_id)
         final_path.parent.mkdir(parents=True, exist_ok=True)
         with self.uploads.locks.lock_for(upload_id):
@@ -941,6 +1037,12 @@ class JobService:
                     raise ApiError(410, "LEASE_LOST", "job was completed by another worker")
                 return row
             row = self._require_lease(connection, job_id, worker_id, lease_token, ("processing", "uploading"))
+            if row["job_type"] == "serve" and not row["served_url"]:
+                raise ApiError(
+                    422,
+                    "SERVED_URL_REQUIRED",
+                    "a serve job must report served_url before it can complete",
+                )
             upload_id = req.output_upload_id or row["output_upload_id"]
             if not upload_id:
                 raise ApiError(422, "OUTPUT_REQUIRED", "output_upload_id is required to complete a job")
@@ -1024,8 +1126,18 @@ class JobService:
                     details={"expected": expected_sha, "actual": actual_sha},
                 )
             else:
+                is_zip = str(upload["filename"]).lower().endswith(".zip")
                 try:
-                    validate_mp4_file(part_path)
+                    if is_zip:
+                        validate_zip_file(part_path)
+                    else:
+                        validate_mp4_file(part_path)
+                except MediaValidationError as exc:
+                    self.uploads.update_state(connection, upload_id, "failed", actual_sha256=actual_sha)
+                    self.uploads.remove_part(upload_id)
+                    error = ApiError(
+                        422, exc.code, f"input failed ZIP validation: {exc.message}"
+                    )
                 except MP4ValidationError as exc:
                     self.uploads.update_state(connection, upload_id, "failed", actual_sha256=actual_sha)
                     self.uploads.remove_part(upload_id)

@@ -111,10 +111,26 @@ struct DashboardView: View {
                         .lineLimit(2)
 
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        TimecodeDisplay(
-                            elapsed: engine.progress?.encodedSeconds,
-                            total: engine.progress?.totalSeconds
-                        )
+                        if let kind = job.webKind {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(kind.title)
+                                    .font(Theme.sans(17, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(kind.statusLine(
+                                    stage: engine.progress?.stage ?? "loading",
+                                    servedUrl: engine.progress?.servedUrl
+                                ))
+                                .font(Theme.mono(10))
+                                .foregroundStyle(Theme.textTertiary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            }
+                        } else {
+                            TimecodeDisplay(
+                                elapsed: engine.progress?.encodedSeconds,
+                                total: engine.progress?.totalSeconds
+                            )
+                        }
                         Spacer(minLength: 6)
                         Text(Format.percent(engine.progress?.overall ?? 0))
                             .font(Theme.mono(20, weight: .medium))
@@ -123,23 +139,38 @@ struct DashboardView: View {
                             .contentTransition(.numericText())
                     }
 
-                    StageRail(stage: engine.progress?.stage ?? "downloading")
+                    StageRail(stage: engine.progress?.stage ?? "downloading", jobType: job.jobType)
 
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        inlineMetric("Speed", Format.speed(engine.progress?.speed))
-                        verticalRule
-                        inlineMetric("Remaining", Format.eta(engine.progress?.etaSeconds))
-                        verticalRule
-                        inlineMetric("Input", Format.bytes(job.input.sizeBytes))
+                    if job.isWebJob {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            inlineMetric("Kind", job.webKind?.shortTitle ?? "Web")
+                            verticalRule
+                            inlineMetric("Output", job.output.name)
+                            verticalRule
+                            inlineMetric("Stage", engine.currentStageLabel)
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            inlineMetric("Speed", Format.speed(engine.progress?.speed))
+                            verticalRule
+                            inlineMetric("Remaining", Format.eta(engine.progress?.etaSeconds))
+                            verticalRule
+                            inlineMetric("Input", Format.bytes(job.input.sizeBytes))
+                        }
                     }
 
                     HStack(spacing: 8) {
-                        CodecTag(text: job.codec.uppercased())
-                        CodecTag(text: job.resolution)
-                        if let quality = job.quality {
-                            CodecTag(text: quality.capitalized)
-                        } else if let bitrate = job.videoBitrateKbps {
-                            CodecTag(text: "\(bitrate) kbps")
+                        if let kind = job.webKind {
+                            CodecTag(text: kind.shortTitle)
+                            CodecTag(text: job.outputKindValue.uppercased())
+                        } else {
+                            CodecTag(text: job.codec.uppercased())
+                            CodecTag(text: job.resolution)
+                            if let quality = job.quality {
+                                CodecTag(text: quality.capitalized)
+                            } else if let bitrate = job.videoBitrateKbps {
+                                CodecTag(text: "\(bitrate) kbps")
+                            }
                         }
                         Spacer(minLength: 4)
                         Button {
@@ -253,6 +284,8 @@ struct DashboardView: View {
             Text(value)
                 .font(Theme.mono(12, weight: .medium))
                 .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -354,10 +387,12 @@ struct DashboardView: View {
                                     .foregroundStyle(Theme.textPrimary)
                                     .lineLimit(1)
                                 HStack(spacing: 6) {
-                                    Text(record.codec.uppercased())
+                                    Text(record.kindLabel)
                                         .font(Theme.mono(10))
-                                    Text(record.resolution)
-                                        .font(Theme.sans(10))
+                                    if !record.isWebJob {
+                                        Text(record.resolution)
+                                            .font(Theme.sans(10))
+                                    }
                                     Text(record.stateLabel)
                                         .font(Theme.sans(10))
                                 }

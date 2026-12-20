@@ -79,6 +79,9 @@ struct RootView: View {
             }
         }
         .background(Theme.background.ignoresSafeArea())
+        .fullScreenCover(item: $engine.viewerSession) { session in
+            SiteViewerView(session: session)
+        }
         .sensoryFeedback(.selection, trigger: tab)
         .sensoryFeedback(trigger: engine.lastFinishSignal) { _, signal in
             guard let signal else { return nil }

@@ -69,6 +69,18 @@ final class AppSettings: ObservableObject {
     @Published var backgroundKeepAlive: Bool {
         didSet { persistBackgroundKeepAlive() }
     }
+    /// Let the PC ask this iPhone for web page screenshots.
+    @Published var allowWebShots: Bool {
+        didSet { persistAndNotify() }
+    }
+    /// Let the PC ask this iPhone to serve a site archive over LAN HTTP.
+    @Published var allowSiteServe: Bool {
+        didSet { persistAndNotify() }
+    }
+    /// Let the PC open a page for a person to browse and capture.
+    @Published var allowSiteView: Bool {
+        didSet { persistAndNotify() }
+    }
 
     /// Called after any setting changes. WorkerEngine installs this hook.
     var onChange: (() -> Void)?
@@ -91,6 +103,9 @@ final class AppSettings: ObservableObject {
         appearance = AppearanceMode(rawValue: store.string(forKey: Keys.appearance) ?? "") ?? .dark
         liveActivityEnabled = AppSettings.readBool(store, Keys.liveActivity, default: true)
         backgroundKeepAlive = AppSettings.readBool(store, Keys.backgroundKeepAlive, default: true)
+        allowWebShots = AppSettings.readBool(store, Keys.allowWebShots, default: true)
+        allowSiteServe = AppSettings.readBool(store, Keys.allowSiteServe, default: true)
+        allowSiteView = AppSettings.readBool(store, Keys.allowSiteView, default: true)
         loading = false
     }
 
@@ -143,6 +158,9 @@ final class AppSettings: ObservableObject {
         store.set(wifiOnlyTransfer, forKey: Keys.wifiOnly)
         store.set(keepScreenAwake, forKey: Keys.keepAwake)
         store.set(autoAcceptJobs, forKey: Keys.autoAccept)
+        store.set(allowWebShots, forKey: Keys.allowWebShots)
+        store.set(allowSiteServe, forKey: Keys.allowSiteServe)
+        store.set(allowSiteView, forKey: Keys.allowSiteView)
         onChange?()
     }
 
@@ -178,5 +196,8 @@ final class AppSettings: ObservableObject {
         static let appearance = "rendernode.settings.appearance"
         static let liveActivity = "rendernode.settings.liveActivity"
         static let backgroundKeepAlive = "rendernode.settings.backgroundKeepAlive"
+        static let allowWebShots = "rendernode.settings.allowWebShots"
+        static let allowSiteServe = "rendernode.settings.allowSiteServe"
+        static let allowSiteView = "rendernode.settings.allowSiteView"
     }
 }

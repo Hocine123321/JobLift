@@ -80,6 +80,24 @@ struct SettingsView: View {
                         )
                     }
 
+                    settingGroup("Web jobs") {
+                        toggleRow(
+                            title: "Web screenshots",
+                            detail: "Let the PC ask this iPhone to open a page and return a PNG or JPEG screenshot. Captured with WKWebView in the foreground.",
+                            isOn: $settings.allowWebShots
+                        )
+                        toggleRow(
+                            title: "Local site server",
+                            detail: "Serve an uploaded site .zip over plain LAN HTTP from JobLift and report its URL to the PC. Anyone on the same network can open it while it runs.",
+                            isOn: $settings.allowSiteServe
+                        )
+                        toggleRow(
+                            title: "Live view",
+                            detail: "Open a page on this iPhone so you can browse, tap Capture for screenshots and Done to send them back as a ZIP.",
+                            isOn: $settings.allowSiteView
+                        )
+                    }
+
                     Text("The PC routes jobs from the capabilities this phone reports. Every job is checked against the actual media and the runtime VideoToolbox encoders before it is accepted.")
                         .font(Theme.sans(11))
                         .foregroundStyle(Theme.textTertiary)

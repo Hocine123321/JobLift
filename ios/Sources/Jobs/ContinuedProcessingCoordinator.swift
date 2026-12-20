@@ -73,7 +73,11 @@ final class ContinuedProcessingCoordinator {
     nonisolated static func stageLabel(for stage: String) -> String {
         switch stage {
         case "downloading": return "Receiving input"
+        case "loading": return "Loading page"
+        case "capturing": return "Capturing"
         case "validating": return "Validating media"
+        case "serving": return "Serving site"
+        case "viewing": return "Viewing page"
         case "encoding": return "Encoding"
         case "verifying": return "Verifying output"
         case "uploading": return "Uploading output"

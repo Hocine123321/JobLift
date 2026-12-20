@@ -99,15 +99,15 @@ Worker job flow:
 | --- | --- | --- |
 | POST | `/api/jobs/next` | `{"wait_seconds": 0..30}` long-polls; `200` job payload with `lease_token`, or `204` |
 | POST | `/api/jobs/{id}/ack` | confirm the lease; response repeats the job and `cancel_requested` |
-| POST | `/api/jobs/{id}/progress` | `{progress, stage, stage_progress, encoded_seconds?, total_seconds?, speed?, eta_seconds?, uploaded_bytes?, output_bytes?}` |
+| POST | `/api/jobs/{id}/progress` | `{progress, stage, stage_progress, encoded_seconds?, total_seconds?, speed?, eta_seconds?, uploaded_bytes?, output_bytes?, served_url?}`; `stage` is one of `downloading`, `loading`, `capturing`, `validating`, `serving`, `viewing`, `encoding`, `verifying`, `uploading`, `completed`; `served_url` is only accepted for `serve` jobs |
 | POST | `/api/jobs/{id}/release` | give the job back for another time around (no attempt consumed) |
 | POST | `/api/jobs/{id}/fail` | `{code, message, retryable}`; retryable jobs requeue with backoff until `max_attempts` |
-| GET | `/api/jobs/{id}/input` | raw input bytes; supports a single HTTP `Range` |
+| GET | `/api/jobs/{id}/input` | raw input bytes; supports a single HTTP `Range`; `409 NO_INPUT` for URL-input jobs |
 | POST | `/api/jobs/{id}/output` | `{filename, size_bytes, sha256, restart?}` -> chunk layout; returns the existing upload if it matches (resume) |
 | GET | `/api/jobs/{id}/output/{upload_id}` | upload status with `missing_ranges` |
 | PUT | `/api/jobs/{id}/output/{upload_id}/chunks/{index}` | raw bytes of one chunk (any order, re-send is idempotent) |
-| POST | `/api/jobs/{id}/output/{upload_id}/finalize` | verify size, SHA-256 and MP4 structure |
-| POST | `/api/jobs/{id}/complete` | `{output_upload_id}`; finalises if needed and marks the job completed |
+| POST | `/api/jobs/{id}/output/{upload_id}/finalize` | verify size, SHA-256 and structure for the job's `output_kind` |
+| POST | `/api/jobs/{id}/complete` | `{output_upload_id}`; finalises if needed and marks the job completed (`serve` jobs need a reported `served_url`) |
 
 Agent API:
 
@@ -115,7 +115,7 @@ Agent API:
 | --- | --- | --- |
 | POST | `/api/uploads/inputs` | `{filename, size_bytes, sha256}` -> chunk layout |
 | PUT | `/api/uploads/{upload_id}/chunks/{index}` | raw chunk bytes |
-| POST | `/api/uploads/{upload_id}/finalize` | verify checksum and MP4; required before a job |
+| POST | `/api/uploads/{upload_id}/finalize` | verify checksum; `.zip` names are validated as a site archive, every other name as MP4; required before a job |
 | GET | `/api/uploads/{upload_id}` | upload status / `missing_ranges` |
 | POST | `/api/jobs` | create a job (see below) |
 | GET | `/api/jobs` | `?state=queued,processing&worker_id=&limit=` |
@@ -162,6 +162,43 @@ pixel count and frame rate (`low` 1.5 bps/pixel, `medium` 3, `high` 6, at 30 fps
 reference, scaled by fps, clamped to sane limits). AVFoundation does not expose
 constant-quality/CRF encoding for video.
 
+### Web job kinds
+
+`web_shot`, `serve` and `view` reuse the same queue. They ignore the video
+fields, run with `codec: "none"`, `resolution: "source"`, `audio.mode: "none"`
+and only route to workers whose capabilities say `supports_shot`,
+`supports_serve` or `supports_view`.
+
+- **`web_shot`** — screenshot of a web page. `url` (or `spec.url`) is required.
+  `spec` accepts `width` and `height` (64–4096, default 1280×800), `scale`
+  (1–3, default 1; scaled edges ≤ 8192 px, ≤ 64 megapixels), `wait_ms`
+  (0–30000, default 1500), `full_page` (default false), `format` (`png` or
+  `jpeg`, default `png`) and `quality` (1–100, default 85, JPEG only; quality
+  with `png` is rejected). `output_kind` is `png` or `jpeg`; the default output
+  name is `<host>.png` or `<host>.jpg`.
+- **`serve`** — serves an uploaded site over LAN HTTP from the iPhone. Requires
+  an input upload whose filename ends in `.zip` (the upload is validated as a
+  ZIP archive at finalize). `spec` accepts `serve_seconds` (10–3600, default
+  600), `port` (0 or 1024–65535, default 0) and `index` (safe relative path,
+  default `index.html`). The worker reports the URL it is listening on with
+  `served_url` in progress; completion is refused until it does. The access log
+  is uploaded as JSON; the default output name is `<zip-stem>-access.json`.
+- **`view`** — opens the page on the iPhone for a person to look at and capture.
+  `url` is required at the top level and `spec` must be empty. The worker
+  uploads a ZIP (`manifest.json` + `shots/NNN.png`, possibly zero shots);
+  `output_kind` is `zip`, default name `<host>.zip`.
+
+URL jobs store the cleaned `http(s)` URL in `spec_json.url`; `input` in the job
+JSON names the host and path, and `GET /api/jobs/{id}/input` returns
+`409 NO_INPUT`. `GET /api/jobs/{id}/output` serves the declared media type
+(`video/mp4`, `image/png`, `image/jpeg`, `application/zip`,
+`application/json`). Unknown spec keys are rejected with `422 VALIDATION_ERROR`.
+
+The PC re-validates every output before marking a job completed: PNG
+structure/IHDR/IEND, JPEG SOI/SOF/EOI, ZIP (≤ 20000 entries, ≤ 512 MiB unpacked,
+no absolute, `..`, backslash or symlink entries, CRC check) and JSON (≤ 16 MiB,
+must parse).
+
 ## Job states
 
 ```
@@ -197,6 +234,24 @@ Other methods: `health()`, `workers()`, `available_worker()`,
 `has_available_worker()`, `wait_for_worker(timeout)`, `get_job(id)`,
 `list_jobs(states=...)`, `cancel(id)`, `retry(id)`, `delete_job(id)`,
 `fetch(id, dest=...)`, `upload_input(path)`.
+
+Web jobs:
+
+```python
+shot = client.submit_web_shot("https://example.com/map", width=1280, height=800,
+                              full_page=True, format="png")
+result = client.wait(shot.id)                 # PNG written to result.output_file
+
+site = client.submit_serve("site.zip", serve_seconds=600, port=0, index="index.html")
+print(client.wait_for_served_url(site, timeout=60))
+log = client.wait(site.id).output_file       # access log JSON
+
+view = client.submit_view("https://example.com/map")
+bundle = client.wait(view.id).output_file    # ZIP with manifest.json + shots/NNN.png
+```
+
+`Job` exposes `job_type`, `spec`, `output_kind`, `served_url` and `output_name`.
+`examples/web_jobs.py` is a command line wrapper around these methods.
 
 Delegation with a local fallback:
 
@@ -238,8 +293,9 @@ python -m pytest -q
 ```
 
 The suite covers pairing/auth, queueing and priority, leases and fencing,
-progress, cancel/retry/requeue, resumable uploads, checksum and MP4 validation,
-range downloads, retention, and the SDK against a real uvicorn server.
+progress, cancel/retry/requeue, resumable uploads, checksum and media
+validation, range downloads, retention, web job kinds and the SDK against a
+real uvicorn server.
 
 ## Security notes
 

@@ -127,6 +127,10 @@ enum JobValidation {
 
     @MainActor
     static func validate(job: LeaseJob, settings: AppSettings, capabilities: WorkerCapabilities) throws {
+        if let kind = job.webKind {
+            try validateWebJob(job: job, kind: kind, settings: settings, capabilities: capabilities)
+            return
+        }
         let codec = job.codec.lowercased()
         let resolution = job.resolution.lowercased()
 
@@ -210,6 +214,69 @@ enum JobValidation {
             }
         case .copy, .none:
             break
+        }
+    }
+
+    /// Validates a web job's spec and the matching capability before the
+    /// phone touches the network. The PC already validated the same rules.
+    @MainActor
+    private static func validateWebJob(
+        job: LeaseJob,
+        kind: WebJobKind,
+        settings: AppSettings,
+        capabilities: WorkerCapabilities
+    ) throws {
+        switch kind {
+        case .webShot:
+            guard capabilities.supportsShot, settings.allowWebShots else {
+                throw JobFailure(
+                    code: "UNSUPPORTED_JOB",
+                    message: "This iPhone is not accepting web screenshot jobs.",
+                    retryable: false
+                )
+            }
+            let spec = try WebShotSpec(spec: job.spec ?? [:])
+            let expectedExtension = spec.format.fileExtension
+            let name = job.output.name.lowercased()
+            guard name.hasSuffix(".\(expectedExtension)") || (spec.format == .jpeg && name.hasSuffix(".jpeg")) else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "The output name '\(job.output.name)' does not match \(spec.format.rawValue).",
+                    retryable: false
+                )
+            }
+        case .serve:
+            guard capabilities.supportsServe, settings.allowSiteServe else {
+                throw JobFailure(
+                    code: "UNSUPPORTED_JOB",
+                    message: "This iPhone is not accepting local site server jobs.",
+                    retryable: false
+                )
+            }
+            guard !job.input.name.isEmpty, job.input.name.lowercased().hasSuffix(".zip") else {
+                throw JobFailure(
+                    code: "INVALID_INPUT",
+                    message: "A serve job needs an uploaded .zip site archive.",
+                    retryable: false
+                )
+            }
+            guard job.input.sizeBytes > 0 else {
+                throw JobFailure(
+                    code: "INVALID_INPUT",
+                    message: "The site archive upload is empty.",
+                    retryable: false
+                )
+            }
+            _ = try ServeSpec(spec: job.spec ?? [:])
+        case .view:
+            guard capabilities.supportsView, settings.allowSiteView else {
+                throw JobFailure(
+                    code: "UNSUPPORTED_JOB",
+                    message: "This iPhone is not accepting live view jobs.",
+                    retryable: false
+                )
+            }
+            _ = try ViewSpec(spec: job.spec ?? [:])
         }
     }
 }

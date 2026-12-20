@@ -1,6 +1,8 @@
 import XCTest
 import SwiftUI
 import CoreGraphics
+import UIKit
+import Compression
 @testable import RenderNode
 
 final class RenderNodeTests: XCTestCase {
@@ -273,5 +275,449 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertEqual(ContinuedProcessingCoordinator.units(for: 1.5), 1_000)
         XCTAssertEqual(ContinuedProcessingCoordinator.units(for: -0.2), 0)
         XCTAssertEqual(ContinuedProcessingCoordinator.units(for: .nan), 0)
+    }
+
+    // MARK: - Web jobs
+
+    func testWebShotSpecDefaults() throws {
+        let spec = try WebShotSpec(spec: ["url": .string("https://example.com/map/index.html")])
+        XCTAssertEqual(spec.width, 1280)
+        XCTAssertEqual(spec.height, 800)
+        XCTAssertEqual(spec.scale, 1.0)
+        XCTAssertEqual(spec.waitMilliseconds, 1500)
+        XCTAssertFalse(spec.fullPage)
+        XCTAssertEqual(spec.format, .png)
+        XCTAssertEqual(spec.quality, 85)
+        XCTAssertEqual(spec.outputKind, "png")
+        XCTAssertEqual(spec.scaledWidth, 1280)
+        XCTAssertEqual(spec.scaledHeight, 800)
+
+        let jpeg = try WebShotSpec(spec: [
+            "url": .string("https://example.com/"),
+            "width": .number(1000),
+            "height": .number(500),
+            "scale": .number(2),
+            "wait_ms": .number(0),
+            "full_page": .bool(true),
+            "format": .string("jpeg"),
+            "quality": .number(90),
+        ])
+        XCTAssertEqual(jpeg.scaledWidth, 2000)
+        XCTAssertEqual(jpeg.scaledHeight, 1000)
+        XCTAssertEqual(jpeg.format.fileExtension, "jpg")
+        XCTAssertEqual(jpeg.outputKind, "jpeg")
+        XCTAssertEqual(jpeg.quality, 90)
+        XCTAssertTrue(jpeg.fullPage)
+    }
+
+    func testWebShotSpecRejectsBadInput() {
+        func fails(_ spec: [String: JSONValue]) -> Bool {
+            do {
+                _ = try WebShotSpec(spec: spec)
+                return false
+            } catch is JobFailure {
+                return true
+            } catch {
+                return false
+            }
+        }
+        let url = JSONValue.string("https://example.com/")
+        XCTAssertTrue(fails([:]))
+        XCTAssertTrue(fails(["url": .string("ftp://example.com")]))
+        XCTAssertTrue(fails(["url": .string("https://example.com/a b")]))
+        XCTAssertTrue(fails(["url": url, "width": .number(63)]))
+        XCTAssertTrue(fails(["url": url, "width": .number(4097)]))
+        XCTAssertTrue(fails(["url": url, "scale": .number(0.5)]))
+        XCTAssertTrue(fails(["url": url, "scale": .number(4)]))
+        XCTAssertTrue(fails(["url": url, "scale": .bool(true)]))
+        XCTAssertTrue(fails(["url": url, "format": .string("png"), "quality": .number(80)]))
+        XCTAssertTrue(fails(["url": url, "format": .string("webp")]))
+        XCTAssertTrue(fails(["url": url, "format": .string("jpeg"), "quality": .number(0)]))
+        XCTAssertTrue(fails(["url": url, "zoom": .number(2)]))
+        XCTAssertTrue(fails(["url": url, "width": .number(4096), "scale": .number(3)]))
+        XCTAssertTrue(fails([
+            "url": url,
+            "width": .number(4096),
+            "height": .number(4096),
+            "scale": .number(2),
+        ]))
+        XCTAssertTrue(fails(["url": url, "wait_ms": .number(30_001)]))
+        XCTAssertTrue(fails(["url": url, "full_page": .string("yes")]))
+        XCTAssertFalse(fails([
+            "url": url,
+            "width": .number(4096),
+            "height": .number(2160),
+            "scale": .number(2),
+        ]))
+    }
+
+    func testServeAndViewSpecs() throws {
+        let serve = try ServeSpec(spec: [:])
+        XCTAssertEqual(serve.serveSeconds, 600)
+        XCTAssertNil(serve.port)
+        XCTAssertEqual(serve.index, "index.html")
+
+        let custom = try ServeSpec(spec: [
+            "serve_seconds": .number(120),
+            "port": .number(8080),
+            "index": .string("app/index.html"),
+        ])
+        XCTAssertEqual(custom.serveSeconds, 120)
+        XCTAssertEqual(custom.port, 8080)
+        XCTAssertEqual(custom.index, "app/index.html")
+
+        XCTAssertThrowsError(try ServeSpec(spec: ["serve_seconds": .number(5)]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["port": .number(80)]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["port": .number(70_000)]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["index": .string("../index.html")]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["index": .string("/index.html")]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["index": .string("a\\b")]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["extra": .bool(true)]))
+
+        XCTAssertThrowsError(try SiteSpecValidation.relativePath("a//b", name: "index"))
+        XCTAssertThrowsError(try SiteSpecValidation.relativePath("C:index.html", name: "index"))
+        XCTAssertThrowsError(try SiteSpecValidation.relativePath("", name: "index"))
+        XCTAssertThrowsError(try SiteSpecValidation.relativePath("a/./b", name: "index"))
+        XCTAssertEqual(try SiteSpecValidation.relativePath(" app/index.html ", name: "index"), "app/index.html")
+
+        let view = try ViewSpec(spec: ["url": .string("http://example.com/")])
+        XCTAssertEqual(view.url.absoluteString, "http://example.com/")
+        XCTAssertThrowsError(try ViewSpec(spec: [
+            "url": .string("https://example.com/"),
+            "width": .number(10),
+        ]))
+        XCTAssertThrowsError(try ViewSpec(spec: [:]))
+    }
+
+    func testZipEntryNameSafety() {
+        for name in ["a/../b", "/abs", "a\\b", "a//b", "C:a", "./a", "", "a/./b", ".."] {
+            XCTAssertThrowsError(try ZipArchive.validateEntryName(name), name)
+        }
+        for name in ["index.html", "src/main.js", "dir/", "a b/c.png"] {
+            XCTAssertNoThrow(try ZipArchive.validateEntryName(name), name)
+        }
+    }
+
+    func testCRC32Checksum() {
+        XCTAssertEqual(CRC32.checksum(Data("123456789".utf8)), 0xCBF43926)
+        let first = Data("hello ".utf8)
+        let second = Data("world".utf8)
+        XCTAssertEqual(
+            CRC32.checksum(second, seed: CRC32.checksum(first)),
+            CRC32.checksum(first + second)
+        )
+    }
+
+    func testZipWriterAndExtractorRoundTrip() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rendernode-zip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let zipURL = directory.appendingPathComponent("out.zip")
+        let payload = Data((0..<70_000).map { UInt8($0 % 251) })
+        let entries = [
+            ZipEntry(name: "manifest.json", data: Data("{\"count\":1}".utf8)),
+            ZipEntry(name: "shots/001.png", data: payload),
+        ]
+        try ZipWriter.write(entries: entries, to: zipURL)
+        let extractedDir = directory.appendingPathComponent("out", isDirectory: true)
+        let names = try ZipExtractor.extract(zipURL: zipURL, to: extractedDir)
+        XCTAssertEqual(names.sorted(), ["manifest.json", "shots/001.png"])
+        XCTAssertEqual(
+            try Data(contentsOf: extractedDir.appendingPathComponent("manifest.json")),
+            Data("{\"count\":1}".utf8)
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: extractedDir.appendingPathComponent("shots/001.png")),
+            payload
+        )
+    }
+
+    func testZipExtractorInflatesDeflateEntries() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("rendernode-deflate-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let raw = Data(String(repeating: "job the map and render it; ", count: 400).utf8)
+        let compressed = try deflateRaw(raw)
+        let zipData = makeRawZip(
+            name: "index.html",
+            method: 8,
+            crc: CRC32.checksum(raw),
+            compressed: compressed,
+            uncompressedSize: UInt32(raw.count)
+        )
+        let zipURL = directory.appendingPathComponent("site.zip")
+        try zipData.write(to: zipURL)
+        let extractedDir = directory.appendingPathComponent("site", isDirectory: true)
+        let names = try ZipExtractor.extract(zipURL: zipURL, to: extractedDir)
+        XCTAssertEqual(names, ["index.html"])
+        XCTAssertEqual(try Data(contentsOf: extractedDir.appendingPathComponent("index.html")), raw)
+    }
+
+    func testSiteServerMimeTypes() {
+        XCTAssertEqual(LocalSiteServer.mimeType(forPath: "index.html"), "text/html; charset=utf-8")
+        XCTAssertEqual(LocalSiteServer.mimeType(forPath: "src/main.JS"), "text/javascript; charset=utf-8")
+        XCTAssertEqual(LocalSiteServer.mimeType(forPath: "scene.glb"), "model/gltf-binary")
+        XCTAssertEqual(LocalSiteServer.mimeType(forPath: "map.wasm"), "application/wasm")
+        XCTAssertEqual(LocalSiteServer.mimeType(forPath: "unknown.file"), "application/octet-stream")
+    }
+
+    func testWebStageLabelsAndActivityPhases() {
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "loading"), "Loading page")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "capturing"), "Capturing")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "serving"), "Serving site")
+        XCTAssertEqual(ContinuedProcessingCoordinator.stageLabel(for: "viewing"), "Viewing page")
+        typealias Phase = JobActivityAttributes.ContentState.Phase
+        XCTAssertEqual(Phase(stage: "loading"), .loading)
+        XCTAssertEqual(Phase(stage: "capturing"), .capturing)
+        XCTAssertEqual(Phase(stage: "serving"), .serving)
+        XCTAssertEqual(Phase(stage: "viewing"), .viewing)
+        let activeState = JobActivityAttributes.ContentState(
+            phase: .serving,
+            overall: 0.5,
+            encodedSeconds: nil,
+            totalSeconds: nil,
+            speed: nil,
+            etaSeconds: nil,
+            note: nil,
+            updatedAt: Date()
+        )
+        XCTAssertTrue(activeState.isActive)
+        XCTAssertEqual(Phase.loading.stageIndex, 1)
+        XCTAssertEqual(Phase.loading.webStageIndex, 0)
+        XCTAssertEqual(Phase.capturing.webStageIndex, 1)
+        XCTAssertEqual(Phase.serving.webStageIndex, 1)
+        XCTAssertEqual(Phase.verifying.webStageIndex, 1)
+        XCTAssertEqual(Phase.uploading.webStageIndex, 2)
+        XCTAssertEqual(Phase.completed.webStageIndex, 2)
+        XCTAssertEqual(Phase.loading.label, "Loading")
+        XCTAssertEqual(WebJobKind.webShot.statusLine(stage: "capturing", servedUrl: nil), "Capturing page")
+        XCTAssertEqual(
+            WebJobKind.serve.statusLine(stage: "serving", servedUrl: "http://192.168.1.50:8080/"),
+            "http://192.168.1.50:8080/"
+        )
+        XCTAssertEqual(WebJobKind.view.statusLine(stage: "viewing", servedUrl: nil), "Waiting for captures")
+    }
+
+    func testJobSummaryDecodesWebFieldsAndStages() throws {
+        let json = """
+        {"id":"job12345678","state":"processing","stage":"serving","job_type":"serve",
+         "codec":"none","resolution":"source","output_kind":"json",
+         "served_url":"http://192.168.1.50:8080/",
+         "spec":{"serve_seconds":120,"port":8080,"index":"index.html"},
+         "output":{"name":"site-access.json","size_bytes":null,"sha256":null,"available":false,"url":null}}
+        """
+        let job = try JSONDecoder().decode(JobSummary.self, from: Data(json.utf8))
+        XCTAssertEqual(job.jobType, "serve")
+        XCTAssertEqual(job.webKind, .serve)
+        XCTAssertTrue(job.isWebJob)
+        XCTAssertEqual(job.outputKindValue, "json")
+        XCTAssertEqual(job.servedUrl, "http://192.168.1.50:8080/")
+        XCTAssertEqual(job.spec?["port"]?.numberValue, 8080)
+        XCTAssertEqual(job.spec?["index"]?.stringValue, "index.html")
+        XCTAssertEqual(job.stageLabel, "Serving site")
+
+        func label(_ stage: String) throws -> String {
+            let body = "{\"id\":\"x\",\"state\":\"processing\",\"stage\":\"\(stage)\",\"job_type\":\"web_shot\"}"
+            return try JSONDecoder().decode(JobSummary.self, from: Data(body.utf8)).stageLabel
+        }
+        XCTAssertEqual(try label("loading"), "Loading page")
+        XCTAssertEqual(try label("capturing"), "Capturing")
+        XCTAssertEqual(try label("serving"), "Serving site")
+        XCTAssertEqual(try label("viewing"), "Viewing")
+    }
+
+    func testProgressRequestEncodesServedUrl() throws {
+        let request = ProgressRequest(
+            progress: 0.5,
+            stage: "serving",
+            stageProgress: 0.5,
+            encodedSeconds: nil,
+            totalSeconds: nil,
+            speed: nil,
+            etaSeconds: 30,
+            uploadedBytes: nil,
+            outputBytes: nil,
+            servedUrl: "http://192.168.1.50:8080/"
+        )
+        let data = try JSONEncoder().encode(request)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(object?["served_url"] as? String, "http://192.168.1.50:8080/")
+        XCTAssertEqual(object?["stage"] as? String, "serving")
+        let decoded = try JSONDecoder().decode(ProgressRequest.self, from: data)
+        XCTAssertEqual(decoded.servedUrl, "http://192.168.1.50:8080/")
+    }
+
+    func testWorkerCapabilitiesEncodeWebFlags() throws {
+        let capabilities = WorkerCapabilities(
+            codecs: [:],
+            encoders: [],
+            supportsMux: true,
+            supportsShot: true,
+            supportsServe: false,
+            supportsView: true,
+            hardwareEncodingMode: "prefer",
+            hardwareOnly: false,
+            maxLongEdge: nil,
+            maxShortEdge: nil,
+            preferredCodec: nil,
+            thermalState: nil,
+            lowPowerMode: false,
+            deviceModel: nil,
+            osVersion: nil,
+            appVersion: nil
+        )
+        let data = try JSONEncoder().encode(capabilities)
+        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        XCTAssertEqual(object?["supports_shot"] as? Bool, true)
+        XCTAssertEqual(object?["supports_serve"] as? Bool, false)
+        XCTAssertEqual(object?["supports_view"] as? Bool, true)
+    }
+
+    func testBlankRasterDetection() {
+        let blank = Data([
+            10, 20, 30, 255, 10, 20, 30, 255,
+            10, 20, 30, 255, 10, 20, 30, 255,
+        ])
+        XCTAssertTrue(WebsiteShotRunner.isUniformRGBA(blank, width: 2, height: 2))
+        var varied = blank
+        varied[4] = 200
+        XCTAssertFalse(WebsiteShotRunner.isUniformRGBA(varied, width: 2, height: 2))
+        XCTAssertTrue(WebsiteShotRunner.isUniformRGBA(Data(), width: 0, height: 0))
+    }
+
+    @MainActor
+    func testBlankImageDetection() {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 8, height: 8)
+        let solid = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor(red: 0.2, green: 0.3, blue: 0.4, alpha: 1).setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        XCTAssertTrue(WebsiteShotRunner.isBlank(solid))
+        let varied = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor.black.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        XCTAssertFalse(WebsiteShotRunner.isBlank(varied))
+    }
+
+    @MainActor
+    func testWebJobSettingsDefaultAndPersist() {
+        let suiteName = "rendernode.tests.web.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Could not create a test defaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let fresh = AppSettings(defaults: defaults)
+        XCTAssertTrue(fresh.allowWebShots)
+        XCTAssertTrue(fresh.allowSiteServe)
+        XCTAssertTrue(fresh.allowSiteView)
+        defaults.set(false, forKey: "rendernode.settings.allowWebShots")
+        defaults.set(false, forKey: "rendernode.settings.allowSiteServe")
+        defaults.set(false, forKey: "rendernode.settings.allowSiteView")
+        let loaded = AppSettings(defaults: defaults)
+        XCTAssertFalse(loaded.allowWebShots)
+        XCTAssertFalse(loaded.allowSiteServe)
+        XCTAssertFalse(loaded.allowSiteView)
+    }
+}
+
+private func deflateRaw(_ data: Data) throws -> Data {
+    let capacity = max(1024, data.count + 64 * 1024)
+    var output = Data(count: capacity)
+    let written: Int = data.withUnsafeBytes { input in
+        output.withUnsafeMutableBytes { out in
+            guard let source = input.bindMemory(to: UInt8.self).baseAddress,
+                  let destination = out.bindMemory(to: UInt8.self).baseAddress else {
+                return 0
+            }
+            return compression_encode_buffer(
+                destination,
+                capacity,
+                source,
+                data.count,
+                nil,
+                COMPRESSION_ZLIB
+            )
+        }
+    }
+    guard written > 0 else {
+        throw NSError(domain: "RenderNodeTests", code: 1)
+    }
+    return output.prefix(written)
+}
+
+private func makeRawZip(
+    name: String,
+    method: UInt16,
+    crc: UInt32,
+    compressed: Data,
+    uncompressedSize: UInt32
+) -> Data {
+    let nameData = Data(name.utf8)
+    var local = Data()
+    local.appendTestLE32(0x04034b50)
+    local.appendTestLE16(20)
+    local.appendTestLE16(0x0800)
+    local.appendTestLE16(method)
+    local.appendTestLE16(0)
+    local.appendTestLE16(0x21)
+    local.appendTestLE32(crc)
+    local.appendTestLE32(UInt32(compressed.count))
+    local.appendTestLE32(uncompressedSize)
+    local.appendTestLE16(UInt16(nameData.count))
+    local.appendTestLE16(0)
+    local.append(nameData)
+    local.append(compressed)
+
+    var central = Data()
+    central.appendTestLE32(0x02014b50)
+    central.appendTestLE16(0x0314)
+    central.appendTestLE16(20)
+    central.appendTestLE16(0x0800)
+    central.appendTestLE16(method)
+    central.appendTestLE16(0)
+    central.appendTestLE16(0x21)
+    central.appendTestLE32(crc)
+    central.appendTestLE32(UInt32(compressed.count))
+    central.appendTestLE32(uncompressedSize)
+    central.appendTestLE16(UInt16(nameData.count))
+    central.appendTestLE16(0)
+    central.appendTestLE16(0)
+    central.appendTestLE16(0)
+    central.appendTestLE16(0)
+    central.appendTestLE32(UInt32(0o100644) << 16)
+    central.appendTestLE32(0)
+    central.append(nameData)
+
+    var eocd = Data()
+    eocd.appendTestLE32(0x06054b50)
+    eocd.appendTestLE16(0)
+    eocd.appendTestLE16(0)
+    eocd.appendTestLE16(1)
+    eocd.appendTestLE16(1)
+    eocd.appendTestLE32(UInt32(central.count))
+    eocd.appendTestLE32(UInt32(local.count))
+    eocd.appendTestLE16(0)
+    return local + central + eocd
+}
+
+private extension Data {
+    mutating func appendTestLE16(_ value: UInt16) {
+        append(UInt8(truncatingIfNeeded: value))
+        append(UInt8(truncatingIfNeeded: value >> 8))
+    }
+
+    mutating func appendTestLE32(_ value: UInt32) {
+        append(UInt8(truncatingIfNeeded: value))
+        append(UInt8(truncatingIfNeeded: value >> 8))
+        append(UInt8(truncatingIfNeeded: value >> 16))
+        append(UInt8(truncatingIfNeeded: value >> 24))
     }
 }

@@ -8,6 +8,10 @@ struct JobActivityAttributes: ActivityAttributes {
         /// The real stage this iPhone is in. Nothing here is simulated.
         enum Phase: String, Codable, Hashable {
             case receiving
+            case loading
+            case capturing
+            case serving
+            case viewing
             case encoding
             case verifying
             case uploading
@@ -28,7 +32,7 @@ struct JobActivityAttributes: ActivityAttributes {
 
         var isActive: Bool {
             switch phase {
-            case .receiving, .encoding, .verifying, .uploading:
+            case .receiving, .loading, .capturing, .serving, .viewing, .encoding, .verifying, .uploading:
                 return true
             case .completed, .failed, .interrupted, .canceled:
                 return false
@@ -40,6 +44,28 @@ struct JobActivityAttributes: ActivityAttributes {
     let fileName: String
     let codec: String
     let resolution: String
+    let jobType: String?
+}
+
+extension JobActivityAttributes {
+    var isWebJob: Bool {
+        jobType == "web_shot" || jobType == "serve" || jobType == "view"
+    }
+
+    var kindTitle: String {
+        switch jobType {
+        case "web_shot": return "Screenshot"
+        case "serve": return "Serve site"
+        case "view": return "Live view"
+        default: return codec.uppercased()
+        }
+    }
+
+    /// Codec · resolution for video jobs, the kind name for web jobs.
+    var detailLine: String {
+        if isWebJob { return kindTitle }
+        return "\(codec) · \(resolution)"
+    }
 }
 
 extension JobActivityAttributes.ContentState.Phase {
@@ -48,6 +74,14 @@ extension JobActivityAttributes.ContentState.Phase {
         switch stage {
         case "downloading":
             self = .receiving
+        case "loading":
+            self = .loading
+        case "capturing":
+            self = .capturing
+        case "serving":
+            self = .serving
+        case "viewing":
+            self = .viewing
         case "validating", "encoding":
             self = .encoding
         case "verifying":
@@ -84,6 +118,10 @@ extension JobActivityAttributes.ContentState.Phase {
     var label: String {
         switch self {
         case .receiving: return "Receiving"
+        case .loading: return "Loading"
+        case .capturing: return "Capturing"
+        case .serving: return "Serving"
+        case .viewing: return "Viewing"
         case .encoding: return "Encoding"
         case .verifying: return "Verifying"
         case .uploading: return "Uploading"
@@ -94,13 +132,23 @@ extension JobActivityAttributes.ContentState.Phase {
         }
     }
 
-    /// Position on the four-stage rail: 0 receive, 1 encode, 2 verify, 3 upload.
+    /// Position on the four-stage video rail: 0 receive, 1 encode, 2 verify, 3 upload.
     var stageIndex: Int {
         switch self {
         case .receiving: return 0
-        case .encoding: return 1
+        case .loading, .capturing, .serving, .viewing, .encoding: return 1
         case .verifying: return 2
         case .uploading, .completed: return 3
+        case .failed, .interrupted, .canceled: return 0
+        }
+    }
+
+    /// Position on the three-stage web rail: 0 load/open, 1 capture/serve, 2 upload.
+    var webStageIndex: Int {
+        switch self {
+        case .receiving, .loading: return 0
+        case .capturing, .serving, .viewing, .encoding, .verifying: return 1
+        case .uploading, .completed: return 2
         case .failed, .interrupted, .canceled: return 0
         }
     }

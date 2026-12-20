@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import UIKit
 
 struct JobProgressSnapshot: Equatable {
     let stage: String
@@ -11,6 +12,7 @@ struct JobProgressSnapshot: Equatable {
     let etaSeconds: Double?
     let uploadedBytes: Int64?
     let outputBytes: Int64?
+    let servedUrl: String?
 
     func request() -> ProgressRequest {
         ProgressRequest(
@@ -22,7 +24,8 @@ struct JobProgressSnapshot: Equatable {
             speed: speed,
             etaSeconds: etaSeconds,
             uploadedBytes: uploadedBytes,
-            outputBytes: outputBytes
+            outputBytes: outputBytes,
+            servedUrl: servedUrl
         )
     }
 }
@@ -34,9 +37,10 @@ struct JobRunResult {
     let encodingSpeed: Double?
 }
 
-/// Executes one leased job end to end: validate spec, download, probe, ack,
-/// encode, verify, upload, complete. Never reports success without a completed
-/// server response and a verified local artifact.
+/// Executes one leased job end to end: validate spec, prepare the input,
+/// acknowledge, run the real work (encode, screenshot, serve or view), verify,
+/// upload and complete. Never reports success without a completed server
+/// response and a verified local artifact.
 @MainActor
 final class JobRunner {
     let job: LeaseJob
@@ -50,6 +54,7 @@ final class JobRunner {
     var onProgress: ((JobProgressSnapshot) -> Void)?
     var onRemoteCancel: (() -> Void)?
     var onLeaseLost: (() -> Void)?
+    var onViewerSession: ((SiteViewerSession?) -> Void)?
 
     private let workRoot: URL
     private var workDirectory: URL?
@@ -61,6 +66,7 @@ final class JobRunner {
     private var remoteCancelNotified = false
     private var leaseLostNotified = false
     private var lastEncodingSpeed: Double?
+    private var activeServedUrl: String?
 
     init(
         job: LeaseJob,
@@ -82,31 +88,48 @@ final class JobRunner {
     // MARK: - Run
 
     func run() async throws -> JobRunResult {
-        let startedExecution = Date()
         senderTask = Task { @MainActor [weak self] in await self?.senderLoop() }
         defer {
             senderFinished = true
             senderTask?.cancel()
             senderTask = nil
+            onViewerSession?(nil)
             if let workDirectory {
                 try? FileManager.default.removeItem(at: workDirectory)
             }
         }
 
-        // 1. Validate the job specification before touching the network. Any
-        // failure here is reported through /fail (claimed state still owns the lease).
+        // Validate the specification before touching the network. Any failure
+        // here is reported through /fail (claimed state still owns the lease).
         try JobValidation.validate(job: job, settings: settings, capabilities: capabilities)
         try preflightStorage()
 
-        let inputName = job.input.name.isEmpty ? "input.mp4" : job.input.name
         let work = workRoot.appendingPathComponent(job.id, isDirectory: true)
         workDirectory = work
         try? FileManager.default.removeItem(at: work)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+
+        if job.isWebJob {
+            switch job.jobType {
+            case "web_shot":
+                return try await runWebShot(work: work)
+            case "serve":
+                return try await runServe(work: work)
+            default:
+                return try await runView(work: work)
+            }
+        }
+        return try await runVideoJob(work: work)
+    }
+
+    // MARK: - Video job
+
+    private func runVideoJob(work: URL) async throws -> JobRunResult {
+        let inputName = job.input.name.isEmpty ? "input.mp4" : job.input.name
         let inputURL = work.appendingPathComponent("input." + safeExtension(inputName))
         let outputURL = work.appendingPathComponent("output.mp4")
 
-        // 2. Download the input. The server still shows this job as claimed
+        // Download the input. The server still shows this job as claimed
         // until we have validated the real media and acknowledged the lease.
         offer(snapshot(stage: "downloading", stageProgress: 0, overall: 0.01))
         try await FileTransferService.downloadInput(
@@ -123,7 +146,7 @@ final class JobRunner {
         )
         try Task.checkCancellation()
 
-        // 3. Verify transfer integrity.
+        // Verify transfer integrity.
         offer(snapshot(stage: "validating", stageProgress: 0.2, overall: 0.085))
         let downloadedSize: Int64 = {
             guard let attrs = try? FileManager.default.attributesOfItem(atPath: inputURL.path),
@@ -137,9 +160,7 @@ final class JobRunner {
                 retryable: true
             )
         }
-        let (actualSHA, _) = try await Task.detached(priority: .userInitiated) {
-            try SHA256Accumulator.hex(ofFileAt: inputURL)
-        }.value
+        let (actualSHA, _) = try await hashFile(inputURL)
         if let expectedSHA = job.input.sha256?.lowercased(), !expectedSHA.isEmpty, actualSHA != expectedSHA {
             throw JobFailure(
                 code: "INPUT_CHECKSUM_MISMATCH",
@@ -149,8 +170,7 @@ final class JobRunner {
         }
         try Task.checkCancellation()
 
-        // 4. Probe the actual media and build the encoding plan. This is the
-        // second half of "validate before accepting".
+        // Probe the actual media and build the encoding plan.
         let plan = try await EncodingPipeline.prepare(
             job: job,
             inputURL: inputURL,
@@ -161,18 +181,17 @@ final class JobRunner {
         try Task.checkCancellation()
         offer(snapshot(stage: "validating", stageProgress: 1.0, overall: 0.09))
 
-        // 5. Acknowledge the lease only after both spec and media validation.
+        // Acknowledge the lease only after both spec and media validation.
         let ack = try await api.ack(jobId: job.id, leaseToken: leaseToken)
         acked = true
         if ack.cancelRequested {
             notifyRemoteCancel()
             throw CancellationError()
         }
-        // The ack response extends the lease; refresh our copy of the cancel flag.
         try Task.checkCancellation()
         offer(snapshot(stage: "validating", stageProgress: 1.0, overall: 0.09))
 
-        // 6. Encode using AVAssetReader / VideoToolbox via AVAssetWriter.
+        // Encode using AVAssetReader / VideoToolbox via AVAssetWriter.
         offer(snapshot(stage: "encoding", stageProgress: 0, overall: 0.10))
         let outcome: EncodingOutcome
         do {
@@ -194,7 +213,7 @@ final class JobRunner {
         }
         try Task.checkCancellation()
 
-        // 7. Verify output with AVFoundation and hash it.
+        // Verify output with AVFoundation and hash it.
         offer(snapshot(stage: "verifying", stageProgress: 0, overall: 0.90))
         try Task.checkCancellation()
         let expectation = OutputExpectation(
@@ -216,9 +235,7 @@ final class JobRunner {
                 retryable: false
             )
         }
-        let (outputSHA, outputSize) = try await Task.detached(priority: .userInitiated) {
-            try SHA256Accumulator.hex(ofFileAt: outputURL)
-        }.value
+        let (outputSHA, outputSize) = try await hashFile(outputURL)
         guard outputSize == verified.fileSize, outputSize > 0 else {
             throw JobFailure(
                 code: "OUTPUT_VERIFICATION_FAILED",
@@ -228,14 +245,408 @@ final class JobRunner {
         }
         offer(snapshot(stage: "verifying", stageProgress: 1.0, overall: 0.92))
         try Task.checkCancellation()
+        return try await deliver(
+            outputURL: outputURL,
+            filename: job.output.name,
+            verified: verified,
+            outputSHA: outputSHA,
+            speed: lastEncodingSpeed
+        )
+    }
 
-        // 8. Upload in chunks. The transfer layer resumes missing chunks if a
+    // MARK: - Web screenshot
+
+    private func runWebShot(work: URL) async throws -> JobRunResult {
+        let spec = try WebShotSpec(spec: job.spec ?? [:])
+        let outputURL = work.appendingPathComponent("output.\(spec.format.fileExtension)")
+        offer(snapshot(stage: "loading", stageProgress: 0, overall: 0.02))
+        let ack = try await api.ack(jobId: job.id, leaseToken: leaseToken)
+        acked = true
+        if ack.cancelRequested {
+            notifyRemoteCancel()
+            throw CancellationError()
+        }
+        let runner = WebsiteShotRunner(spec: spec)
+        let dimensions = try await runner.capture(to: outputURL) { [weak self] fraction in
+            self?.noteWebShot(fraction: fraction)
+        }
+        try Task.checkCancellation()
+        offer(snapshot(stage: "verifying", stageProgress: 0.5, overall: 0.88))
+        let verified = try await verifyImageOutput(
+            outputURL: outputURL,
+            spec: spec,
+            dimensions: dimensions
+        )
+        let (outputSHA, outputSize) = try await hashFile(outputURL)
+        guard outputSize == verified.fileSize, outputSize > 0 else {
+            throw JobFailure(
+                code: "OUTPUT_VERIFICATION_FAILED",
+                message: "The screenshot changed while being verified.",
+                retryable: false
+            )
+        }
+        offer(snapshot(stage: "verifying", stageProgress: 1.0, overall: 0.90))
+        try Task.checkCancellation()
+        return try await deliver(
+            outputURL: outputURL,
+            filename: job.output.name,
+            verified: verified,
+            outputSHA: outputSHA,
+            speed: nil
+        )
+    }
+
+    private func verifyImageOutput(
+        outputURL: URL,
+        spec: WebShotSpec,
+        dimensions: (width: Int, height: Int)
+    ) async throws -> VerifiedOutput {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: outputURL.path) else {
+            throw JobFailure(code: "OUTPUT_MISSING", message: "The screenshot file was not written.", retryable: false)
+        }
+        let attrs = try? fm.attributesOfItem(atPath: outputURL.path)
+        let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else {
+            throw JobFailure(code: "OUTPUT_EMPTY", message: "The screenshot file is empty.", retryable: false)
+        }
+        guard let image = UIImage(contentsOfFile: outputURL.path), let cgImage = image.cgImage else {
+            throw JobFailure(
+                code: "OUTPUT_UNREADABLE",
+                message: "The screenshot file could not be opened.",
+                retryable: false
+            )
+        }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width == spec.scaledWidth, width == dimensions.width else {
+            throw JobFailure(
+                code: "OUTPUT_DIMENSION_MISMATCH",
+                message: "Screenshot is \(width) px wide, expected \(spec.scaledWidth).",
+                retryable: false
+            )
+        }
+        if spec.fullPage {
+            guard height >= spec.scaledHeight, height == dimensions.height else {
+                throw JobFailure(
+                    code: "OUTPUT_DIMENSION_MISMATCH",
+                    message: "Full-page screenshot is \(height) px high; expected at least \(spec.scaledHeight).",
+                    retryable: false
+                )
+            }
+        } else {
+            guard height == spec.scaledHeight, height == dimensions.height else {
+                throw JobFailure(
+                    code: "OUTPUT_DIMENSION_MISMATCH",
+                    message: "Screenshot is \(height) px high, expected \(spec.scaledHeight).",
+                    retryable: false
+                )
+            }
+        }
+        return VerifiedOutput(
+            fileSize: size,
+            durationSeconds: 0,
+            width: width,
+            height: height,
+            videoCodec: nil,
+            hasAudio: false
+        )
+    }
+
+    private func noteWebShot(fraction: Double) {
+        let clamped = min(1, max(0, fraction))
+        if clamped <= 0.5 {
+            let value = min(1, clamped / 0.5)
+            offer(snapshot(stage: "loading", stageProgress: value, overall: 0.02 + 0.28 * value))
+        } else {
+            let value = min(1, (clamped - 0.5) / 0.5)
+            offer(snapshot(stage: "capturing", stageProgress: value, overall: 0.30 + 0.55 * value))
+        }
+    }
+
+    // MARK: - Local site server
+
+    private func runServe(work: URL) async throws -> JobRunResult {
+        let spec = try ServeSpec(spec: job.spec ?? [:])
+        let inputURL = work.appendingPathComponent("site.zip")
+        offer(snapshot(stage: "downloading", stageProgress: 0, overall: 0.01))
+        try await FileTransferService.downloadInput(
+            api: api,
+            job: job,
+            leaseToken: leaseToken,
+            to: inputURL,
+            expectedSize: job.input.sizeBytes,
+            progress: { [weak self] received, total in
+                Task { @MainActor [weak self] in
+                    self?.noteDownload(received: received, total: total)
+                }
+            }
+        )
+        try Task.checkCancellation()
+        offer(snapshot(stage: "validating", stageProgress: 0.1, overall: 0.085))
+        let (inputSHA, inputSize) = try await hashFile(inputURL)
+        guard inputSize == job.input.sizeBytes else {
+            throw JobFailure(
+                code: "INPUT_SIZE_MISMATCH",
+                message: "The site archive is \(inputSize) bytes; the job declares \(job.input.sizeBytes).",
+                retryable: true
+            )
+        }
+        if let expected = job.input.sha256?.lowercased(), !expected.isEmpty, inputSHA != expected {
+            throw JobFailure(
+                code: "INPUT_CHECKSUM_MISMATCH",
+                message: "The downloaded site archive failed SHA-256 verification.",
+                retryable: true
+            )
+        }
+        let siteRoot = work.appendingPathComponent("site", isDirectory: true)
+        let extracted: [String]
+        do {
+            extracted = try await Task.detached(priority: .userInitiated) {
+                try ZipExtractor.extract(zipURL: inputURL, to: siteRoot)
+            }.value
+        } catch let error as ZipArchiveError {
+            throw error.jobFailure
+        } catch {
+            throw JobFailure(
+                code: "ZIP_INVALID",
+                message: "The site archive could not be extracted: \(error.localizedDescription)",
+                retryable: false
+            )
+        }
+        try Task.checkCancellation()
+        let indexURL = siteRoot.appendingPathComponent(spec.index)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: indexURL.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            throw JobFailure(
+                code: "INDEX_MISSING",
+                message: "The archive does not contain '\(spec.index)' (it has \(extracted.count) files).",
+                retryable: false
+            )
+        }
+        offer(snapshot(stage: "validating", stageProgress: 1.0, overall: 0.09))
+        let ack = try await api.ack(jobId: job.id, leaseToken: leaseToken)
+        acked = true
+        if ack.cancelRequested {
+            notifyRemoteCancel()
+            throw CancellationError()
+        }
+
+        let server = LocalSiteServer(root: siteRoot, index: spec.index)
+        defer { server.stop() }
+        let startedAt = Date()
+        let servedURL: URL
+        do {
+            servedURL = try await server.start(port: spec.port)
+        } catch {
+            throw JobFailure(
+                code: "SITE_SERVER_FAILED",
+                message: "The local site server could not start: \(error.localizedDescription)",
+                retryable: true
+            )
+        }
+        let urlText = servedURL.absoluteString
+        activeServedUrl = urlText
+        offer(snapshot(
+            stage: "serving",
+            stageProgress: 0,
+            overall: 0.10,
+            etaSeconds: spec.serveSeconds,
+            servedUrl: urlText
+        ))
+
+        let deadline = Date().addingTimeInterval(spec.serveSeconds)
+        while Date() < deadline {
+            try Task.checkCancellation()
+            if let failure = server.failureDescription {
+                throw JobFailure(
+                    code: "SITE_SERVER_STOPPED",
+                    message: "The local site server stopped: \(failure)",
+                    retryable: false
+                )
+            }
+            let remaining = max(0, deadline.timeIntervalSinceNow)
+            let fraction = min(1, max(0, 1 - remaining / spec.serveSeconds))
+            offer(snapshot(
+                stage: "serving",
+                stageProgress: fraction,
+                overall: 0.10 + 0.79 * fraction,
+                etaSeconds: remaining,
+                servedUrl: urlText
+            ))
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        try Task.checkCancellation()
+
+        let stoppedAt = Date()
+        server.stop()
+        offer(snapshot(stage: "verifying", stageProgress: 0, overall: 0.90, servedUrl: urlText))
+        let logData: Data
+        do {
+            logData = try server.accessLogData(
+                servedURL: servedURL,
+                startedAt: startedAt,
+                stoppedAt: stoppedAt
+            )
+        } catch {
+            throw JobFailure(
+                code: "ACCESS_LOG_FAILED",
+                message: "The access log could not be written: \(error.localizedDescription)",
+                retryable: false
+            )
+        }
+        let outputURL = work.appendingPathComponent("access.json")
+        do {
+            try logData.write(to: outputURL, options: .atomic)
+        } catch {
+            throw JobFailure(
+                code: "OUTPUT_WRITE_FAILED",
+                message: "The access log could not be saved: \(error.localizedDescription)",
+                retryable: false
+            )
+        }
+        let (outputSHA, outputSize) = try await hashFile(outputURL)
+        guard outputSize > 0 else {
+            throw JobFailure(code: "OUTPUT_EMPTY", message: "The access log is empty.", retryable: false)
+        }
+        offer(snapshot(stage: "verifying", stageProgress: 1.0, overall: 0.91, servedUrl: urlText))
+        try Task.checkCancellation()
+        let verified = VerifiedOutput(
+            fileSize: outputSize,
+            durationSeconds: max(0, stoppedAt.timeIntervalSince(startedAt)),
+            width: 0,
+            height: 0,
+            videoCodec: nil,
+            hasAudio: false
+        )
+        return try await deliver(
+            outputURL: outputURL,
+            filename: job.output.name,
+            verified: verified,
+            outputSHA: outputSHA,
+            speed: nil
+        )
+    }
+
+    // MARK: - Live view
+
+    private func runView(work: URL) async throws -> JobRunResult {
+        let spec = try ViewSpec(spec: job.spec ?? [:])
+        offer(snapshot(stage: "loading", stageProgress: 0, overall: 0.02))
+        let ack = try await api.ack(jobId: job.id, leaseToken: leaseToken)
+        acked = true
+        if ack.cancelRequested {
+            notifyRemoteCancel()
+            throw CancellationError()
+        }
+        let shotsDirectory = work.appendingPathComponent("shots", isDirectory: true)
+        try FileManager.default.createDirectory(at: shotsDirectory, withIntermediateDirectories: true)
+        let session = SiteViewerSession(url: spec.url, shotsDirectory: shotsDirectory)
+        onViewerSession?(session)
+        offer(snapshot(stage: "viewing", stageProgress: 0, overall: 0.10))
+        let shots = await session.waitForFinish()
+        onViewerSession?(nil)
+        try Task.checkCancellation()
+        offer(snapshot(stage: "verifying", stageProgress: 0, overall: 0.85))
+
+        let manifest = session.makeManifest()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let manifestData: Data
+        do {
+            manifestData = try encoder.encode(manifest)
+        } catch {
+            throw JobFailure(
+                code: "OUTPUT_WRITE_FAILED",
+                message: "The view manifest could not be encoded.",
+                retryable: false
+            )
+        }
+        var zipEntries: [ZipEntry] = [ZipEntry(name: "manifest.json", data: manifestData)]
+        for (index, shotURL) in shots.enumerated() {
+            guard let data = try? Data(contentsOf: shotURL) else {
+                throw JobFailure(
+                    code: "OUTPUT_MISSING",
+                    message: "Screenshot \(index + 1) could not be read.",
+                    retryable: false
+                )
+            }
+            zipEntries.append(
+                ZipEntry(name: String(format: "shots/%03d.png", index + 1), data: data)
+            )
+        }
+        let outputURL = work.appendingPathComponent("output.zip")
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try ZipWriter.write(entries: zipEntries, to: outputURL)
+            }.value
+        } catch let error as ZipArchiveError {
+            throw error.jobFailure
+        } catch {
+            throw JobFailure(
+                code: "OUTPUT_WRITE_FAILED",
+                message: "The screenshot ZIP could not be written: \(error.localizedDescription)",
+                retryable: false
+            )
+        }
+        offer(snapshot(stage: "verifying", stageProgress: 0.5, overall: 0.88))
+        let (outputSHA, outputSize) = try await hashFile(outputURL)
+        guard outputSize > 0 else {
+            throw JobFailure(code: "OUTPUT_EMPTY", message: "The screenshot ZIP is empty.", retryable: false)
+        }
+        // Read the archive we just wrote back to be sure it is a valid ZIP.
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                let check = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("rendernode-zipcheck-\(UUID().uuidString)", isDirectory: true)
+                defer { try? FileManager.default.removeItem(at: check) }
+                _ = try ZipExtractor.extract(zipURL: outputURL, to: check)
+            }.value
+        } catch let error as ZipArchiveError {
+            throw error.jobFailure
+        } catch {
+            throw JobFailure(
+                code: "OUTPUT_VERIFICATION_FAILED",
+                message: "The screenshot ZIP could not be read back.",
+                retryable: false
+            )
+        }
+        offer(snapshot(stage: "verifying", stageProgress: 1.0, overall: 0.90))
+        try Task.checkCancellation()
+        let verified = VerifiedOutput(
+            fileSize: outputSize,
+            durationSeconds: 0,
+            width: 0,
+            height: 0,
+            videoCodec: nil,
+            hasAudio: false
+        )
+        return try await deliver(
+            outputURL: outputURL,
+            filename: job.output.name,
+            verified: verified,
+            outputSHA: outputSHA,
+            speed: nil
+        )
+    }
+
+    // MARK: - Shared upload + completion
+
+    private func deliver(
+        outputURL: URL,
+        filename: String,
+        verified: VerifiedOutput,
+        outputSHA: String,
+        speed: Double?
+    ) async throws -> JobRunResult {
+        // Upload in chunks. The transfer layer resumes missing chunks if a
         // previous response was lost.
         let uploadId = try await FileTransferService.uploadOutput(
             api: api,
             jobId: job.id,
             leaseToken: leaseToken,
-            filename: job.output.name,
+            filename: filename,
             fileURL: outputURL,
             sizeBytes: verified.fileSize,
             sha256: outputSHA,
@@ -247,11 +658,17 @@ final class JobRunner {
             isCancelled: { Task.isCancelled }
         )
         try Task.checkCancellation()
-        offer(snapshot(stage: "uploading", stageProgress: 1.0, overall: 0.999, uploadedBytes: verified.fileSize, outputBytes: verified.fileSize))
+        offer(snapshot(
+            stage: "uploading",
+            stageProgress: 1.0,
+            overall: 0.999,
+            uploadedBytes: verified.fileSize,
+            outputBytes: verified.fileSize
+        ))
         await waitForProgressFlush()
         try Task.checkCancellation()
 
-        // 9. Complete only after the server has verified the upload.
+        // Complete only after the server has verified the upload.
         let summary = try await api.complete(jobId: job.id, leaseToken: leaseToken, outputUploadId: uploadId)
         guard summary.state == "completed" else {
             throw JobFailure(
@@ -260,13 +677,18 @@ final class JobRunner {
                 retryable: false
             )
         }
-        _ = startedExecution
         return JobRunResult(
             summary: summary,
             verified: verified,
             outputSHA256: outputSHA,
-            encodingSpeed: lastEncodingSpeed
+            encodingSpeed: speed
         )
+    }
+
+    private func hashFile(_ url: URL) async throws -> (String, Int64) {
+        try await Task.detached(priority: .userInitiated) {
+            try SHA256Accumulator.hex(ofFileAt: url)
+        }.value
     }
 
     // MARK: - Progress snapshots
@@ -280,7 +702,8 @@ final class JobRunner {
         speed: Double? = nil,
         etaSeconds: Double? = nil,
         uploadedBytes: Int64? = nil,
-        outputBytes: Int64? = nil
+        outputBytes: Int64? = nil,
+        servedUrl: String? = nil
     ) -> JobProgressSnapshot {
         JobProgressSnapshot(
             stage: stage,
@@ -291,7 +714,8 @@ final class JobRunner {
             speed: speed,
             etaSeconds: etaSeconds,
             uploadedBytes: uploadedBytes,
-            outputBytes: outputBytes
+            outputBytes: outputBytes,
+            servedUrl: servedUrl ?? activeServedUrl
         )
     }
 

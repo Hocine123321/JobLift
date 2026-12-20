@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -90,6 +90,17 @@ CREATE TABLE IF NOT EXISTS upload_chunks (
     PRIMARY KEY (upload_id, idx)
 );
 
+CREATE TABLE IF NOT EXISTS job_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    at REAL NOT NULL,
+    data_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_job_events_job ON job_events(job_id, id);
+"""
+
+JOBS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
     state TEXT NOT NULL CHECK (state IN (
@@ -97,7 +108,7 @@ CREATE TABLE IF NOT EXISTS jobs (
         'completed', 'failed', 'canceled'
     )),
     job_type TEXT NOT NULL,
-    codec TEXT NOT NULL CHECK (codec IN ('h264', 'hevc', 'copy')),
+    codec TEXT NOT NULL CHECK (codec IN ('h264', 'hevc', 'copy', 'none')),
     resolution TEXT NOT NULL,
     fps REAL,
     quality TEXT,
@@ -109,7 +120,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     require_hardware INTEGER NOT NULL DEFAULT 0,
     allow_upscale INTEGER NOT NULL DEFAULT 0,
     metadata_json TEXT NOT NULL DEFAULT '{}',
-    input_kind TEXT NOT NULL CHECK (input_kind IN ('upload', 'local')),
+    spec_json TEXT NOT NULL DEFAULT '{}',
+    input_kind TEXT NOT NULL CHECK (input_kind IN ('upload', 'local', 'url')),
     input_upload_id TEXT,
     input_path TEXT,
     input_name TEXT NOT NULL,
@@ -117,6 +129,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     input_sha256 TEXT,
     input_mtime_ns INTEGER,
     output_name TEXT NOT NULL,
+    output_kind TEXT NOT NULL DEFAULT 'mp4'
+        CHECK (output_kind IN ('mp4', 'png', 'jpeg', 'zip', 'json')),
     output_upload_id TEXT,
     output_path TEXT,
     output_size INTEGER,
@@ -124,6 +138,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     worker_id TEXT,
     lease_token_hash TEXT,
     lease_expires_at REAL,
+    served_url TEXT,
     progress REAL NOT NULL DEFAULT 0,
     stage TEXT NOT NULL DEFAULT 'queued',
     stage_progress REAL NOT NULL DEFAULT 0,
@@ -145,20 +160,79 @@ CREATE TABLE IF NOT EXISTS jobs (
     completed_at REAL,
     updated_at REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_jobs_queue
-    ON jobs(state, available_at, priority DESC, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_jobs_worker ON jobs(worker_id, state);
-CREATE INDEX IF NOT EXISTS idx_jobs_lease ON jobs(state, lease_expires_at);
-
-CREATE TABLE IF NOT EXISTS job_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    job_id TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    at REAL NOT NULL,
-    data_json TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS idx_job_events_job ON job_events(job_id, id);
 """
+
+JOBS_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_jobs_queue "
+    "ON jobs(state, available_at, priority DESC, created_at ASC)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_worker ON jobs(worker_id, state)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_lease ON jobs(state, lease_expires_at)",
+)
+
+JOBS_COLUMNS = (
+    "id", "state", "job_type", "codec", "resolution", "fps", "quality",
+    "video_bitrate_kbps", "audio_json", "priority", "max_attempts", "attempts",
+    "require_hardware", "allow_upscale", "metadata_json", "spec_json",
+    "input_kind", "input_upload_id", "input_path", "input_name", "input_size",
+    "input_sha256", "input_mtime_ns", "output_name", "output_kind",
+    "output_upload_id", "output_path", "output_size", "output_sha256",
+    "worker_id", "lease_token_hash", "lease_expires_at", "served_url",
+    "progress", "stage", "stage_progress", "encoded_seconds", "total_seconds",
+    "speed", "eta_seconds", "uploaded_bytes", "output_bytes", "error_code",
+    "error_message", "cancel_requested", "queue_released", "retry_of",
+    "available_at", "created_at", "queued_at", "started_at", "completed_at",
+    "updated_at",
+)
+
+
+def _table_exists(connection: sqlite3.Connection, name: str) -> bool:
+    return (
+        connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _create_jobs_table(connection: sqlite3.Connection) -> None:
+    connection.execute(JOBS_TABLE_SQL)
+    for statement in JOBS_INDEXES:
+        connection.execute(statement)
+
+
+def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
+    """Rebuild a schema v1 jobs table with the new web-job columns.
+
+    SQLite cannot relax constraints in place, and the v1 checks rejected the new
+    kinds, so the table is copied into the new shape with defaults for the
+    columns it did not have.
+    """
+
+    connection.execute("ALTER TABLE jobs RENAME TO jobs_v1")
+    for index in ("idx_jobs_queue", "idx_jobs_worker", "idx_jobs_lease"):
+        connection.execute(f"DROP INDEX IF EXISTS {index}")
+    _create_jobs_table(connection)
+    columns: list[str] = []
+    values: list[str] = []
+    for column in JOBS_COLUMNS:
+        columns.append(column)
+        if column == "spec_json":
+            values.append("'{}'")
+        elif column == "output_kind":
+            values.append("'mp4'")
+        elif column == "served_url":
+            values.append("NULL")
+        else:
+            values.append(column)
+    connection.execute(
+        f"INSERT INTO jobs ({', '.join(columns)}) SELECT {', '.join(values)} FROM jobs_v1"
+    )
+    connection.execute("DROP TABLE jobs_v1")
+
+
+def _migrate(connection: sqlite3.Connection, from_version: int) -> None:
+    if from_version < 2:
+        _migrate_v1_to_v2(connection)
 
 
 def now() -> float:
@@ -230,11 +304,33 @@ class Database:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.read() as connection:
                 connection.executescript(SCHEMA_SQL)
-                connection.execute(
-                    "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (str(SCHEMA_VERSION),),
-                )
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    if not _table_exists(connection, "jobs"):
+                        _create_jobs_table(connection)
+                        current = SCHEMA_VERSION
+                    else:
+                        row = connection.execute(
+                            "SELECT value FROM meta WHERE key = 'schema_version'"
+                        ).fetchone()
+                        try:
+                            current = int(row["value"]) if row is not None else 0
+                        except (TypeError, ValueError):
+                            current = 0
+                        if current < SCHEMA_VERSION:
+                            _migrate(connection, current)
+                    connection.execute(
+                        "INSERT INTO meta(key, value) VALUES('schema_version', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (str(SCHEMA_VERSION),),
+                    )
+                    connection.execute("COMMIT")
+                except BaseException:
+                    try:
+                        connection.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        pass
+                    raise
 
     def get_meta(self, key: str) -> str | None:
         with self.read() as connection:

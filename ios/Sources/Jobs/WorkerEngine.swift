@@ -23,6 +23,8 @@ final class WorkerEngine: ObservableObject {
     @Published private(set) var currentJob: LeaseJob?
     @Published private(set) var progress: JobProgressSnapshot?
     @Published private(set) var jobs: [JobSummary] = []
+    /// Set while a live-view job is waiting for a person to capture and finish.
+    @Published var viewerSession: SiteViewerSession?
     @Published private(set) var capabilities: WorkerCapabilities?
     @Published private(set) var lastHeartbeat: Date?
     @Published private(set) var lastError: String?
@@ -126,7 +128,11 @@ final class WorkerEngine: ObservableObject {
         guard let progress else { return runState.title }
         switch progress.stage {
         case "downloading": return "Receiving input"
+        case "loading": return "Loading page"
+        case "capturing": return "Capturing"
         case "validating": return "Validating media"
+        case "serving": return "Serving site"
+        case "viewing": return "Viewing"
         case "encoding": return "Encoding"
         case "verifying": return "Verifying output"
         case "uploading": return "Uploading output"
@@ -411,8 +417,9 @@ final class WorkerEngine: ObservableObject {
         currentJob = job
         cancelReason = nil
         leaseLost = false
+        let initialStage = (job.jobType == "web_shot" || job.jobType == "view") ? "loading" : "downloading"
         progress = JobProgressSnapshot(
-            stage: "downloading",
+            stage: initialStage,
             stageProgress: 0,
             overall: 0,
             encodedSeconds: nil,
@@ -420,7 +427,8 @@ final class WorkerEngine: ObservableObject {
             speed: nil,
             etaSeconds: nil,
             uploadedBytes: nil,
-            outputBytes: nil
+            outputBytes: nil,
+            servedUrl: nil
         )
         updateRunState()
         beginForegroundWork()
@@ -441,6 +449,9 @@ final class WorkerEngine: ObservableObject {
             capabilities: caps
         )
         currentRunner = runner
+        runner.onViewerSession = { [weak self] session in
+            self?.viewerSession = session
+        }
         runner.onProgress = { [weak self] snapshot in
             guard let self else { return }
             self.progress = snapshot
@@ -632,6 +643,8 @@ final class WorkerEngine: ObservableObject {
         currentRunner = nil
         jobTask = nil
         progress = nil
+        viewerSession?.finish()
+        viewerSession = nil
         cancelReason = nil
         leaseLost = false
         lastJobFinishedAt = Date()
@@ -651,6 +664,7 @@ final class WorkerEngine: ObservableObject {
         cancelReason = .userCancel
         let client = connection.client
         jobTask?.cancel()
+        viewerSession?.finish()
         if let client {
             Task { @MainActor in
                 _ = try? await client.cancelJob(jobId: job.id)

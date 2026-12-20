@@ -106,6 +106,10 @@ class Job:
         return value if isinstance(value, dict) else None
 
     @property
+    def job_type(self) -> str:
+        return str(self.raw.get("job_type") or "")
+
+    @property
     def output_name(self) -> str | None:
         output = self.raw.get("output") or {}
         return output.get("name")
@@ -136,6 +140,20 @@ class Job:
     @property
     def eta_seconds(self) -> float | None:
         return self.raw.get("eta_seconds")
+
+    @property
+    def spec(self) -> dict[str, Any]:
+        value = self.raw.get("spec")
+        return value if isinstance(value, dict) else {}
+
+    @property
+    def output_kind(self) -> str:
+        return str(self.raw.get("output_kind") or "mp4")
+
+    @property
+    def served_url(self) -> str | None:
+        value = self.raw.get("served_url")
+        return str(value) if value else None
 
 
 @dataclass
@@ -431,6 +449,145 @@ class RenderNodeClient:
             payload["output_name"] = output_name
         job = self._json("POST", "/api/jobs", json=payload, retries=0)
         return Job.from_dict(job)
+
+    def submit_web_shot(
+        self,
+        url: str,
+        *,
+        width: int = 1280,
+        height: int = 800,
+        scale: float = 1.0,
+        wait_ms: int = 1500,
+        full_page: bool = False,
+        format: str = "png",
+        quality: int | None = None,
+        output_name: str | None = None,
+        priority: int = 0,
+        metadata: dict[str, Any] | None = None,
+        max_attempts: int = 2,
+    ) -> Job:
+        """Queue a screenshot of a web page, rendered by an iPhone worker."""
+
+        spec: dict[str, Any] = {
+            "url": url,
+            "width": int(width),
+            "height": int(height),
+            "scale": scale,
+            "wait_ms": int(wait_ms),
+            "full_page": bool(full_page),
+            "format": format,
+        }
+        if quality is not None:
+            spec["quality"] = int(quality)
+        payload: dict[str, Any] = {
+            "job_type": "web_shot",
+            "spec": spec,
+            "priority": int(priority),
+            "metadata": metadata or {},
+            "max_attempts": int(max_attempts),
+        }
+        if output_name is not None:
+            payload["output_name"] = output_name
+        job = self._json("POST", "/api/jobs", json=payload, retries=0)
+        return Job.from_dict(job)
+
+    def submit_serve(
+        self,
+        zip_file: str | Path | None = None,
+        *,
+        input_upload_id: str | None = None,
+        serve_seconds: int = 600,
+        port: int = 0,
+        index: str = "index.html",
+        output_name: str | None = None,
+        on_upload_progress: Callable[[int, int], None] | None = None,
+        priority: int = 0,
+        metadata: dict[str, Any] | None = None,
+        max_attempts: int = 2,
+    ) -> Job:
+        """Queue a job that serves a zipped site from the iPhone over LAN HTTP."""
+
+        if (zip_file is None) == (input_upload_id is None):
+            raise RenderNodeError(
+                "provide exactly one of zip_file or input_upload_id",
+                code="VALIDATION_ERROR",
+            )
+        if zip_file is not None:
+            input_upload_id = self.upload_input(zip_file, on_progress=on_upload_progress)
+        payload: dict[str, Any] = {
+            "job_type": "serve",
+            "input_upload_id": input_upload_id,
+            "spec": {
+                "serve_seconds": int(serve_seconds),
+                "port": int(port),
+                "index": index,
+            },
+            "priority": int(priority),
+            "metadata": metadata or {},
+            "max_attempts": int(max_attempts),
+        }
+        if output_name is not None:
+            payload["output_name"] = output_name
+        job = self._json("POST", "/api/jobs", json=payload, retries=0)
+        return Job.from_dict(job)
+
+    def submit_view(
+        self,
+        url: str,
+        *,
+        output_name: str | None = None,
+        priority: int = 0,
+        metadata: dict[str, Any] | None = None,
+        max_attempts: int = 2,
+    ) -> Job:
+        """Queue a job that loads a page on the iPhone, lets a person look at it
+        and captures screenshots into a ZIP."""
+
+        payload: dict[str, Any] = {
+            "job_type": "view",
+            "url": url,
+            "priority": int(priority),
+            "metadata": metadata or {},
+            "max_attempts": int(max_attempts),
+        }
+        if output_name is not None:
+            payload["output_name"] = output_name
+        job = self._json("POST", "/api/jobs", json=payload, retries=0)
+        return Job.from_dict(job)
+
+    def wait_for_served_url(
+        self,
+        job: str | Job,
+        *,
+        timeout: float | None = None,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
+    ) -> str:
+        """Wait until a serve job reports the LAN URL the iPhone is serving."""
+
+        job_id = job.id if isinstance(job, Job) else str(job)
+        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        while True:
+            current = self.get_job(job_id)
+            if current.served_url:
+                return current.served_url
+            if current.state in ("failed", "canceled"):
+                raise RenderNodeJobError(current)
+            if current.state == "completed":
+                raise RenderNodeError(
+                    f"job {job_id} completed without reporting a served_url",
+                    code="SERVED_URL_MISSING",
+                    details={"job_id": job_id},
+                )
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                raise RenderNodeTimeoutError(
+                    f"job {job_id} did not report a served_url before timeout",
+                    code="TIMEOUT",
+                    details={"state": current.state, "job_id": job_id},
+                )
+            sleep_for = poll_interval if remaining is None else min(poll_interval, max(0.0, remaining))
+            if sleep_for > 0:
+                time.sleep(sleep_for)
 
     def get_job(self, job_id: str) -> Job:
         return Job.from_dict(self._json("GET", f"/api/jobs/{job_id}"))

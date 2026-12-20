@@ -117,6 +117,8 @@ struct LeaseJob: Codable, Equatable {
     let audio: AudioSpec
     let priority: Int
     let metadata: [String: JSONValue]
+    let spec: [String: JSONValue]?
+    let outputKind: String?
     let requireHardware: Bool
     let allowUpscale: Bool
     let input: Input
@@ -126,8 +128,9 @@ struct LeaseJob: Codable, Equatable {
     let cancelRequested: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, state, codec, resolution, fps, quality, audio, priority, metadata, input, output
+        case id, state, codec, resolution, fps, quality, audio, priority, metadata, input, output, spec
         case jobType = "job_type"
+        case outputKind = "output_kind"
         case videoBitrateKbps = "video_bitrate_kbps"
         case requireHardware = "require_hardware"
         case allowUpscale = "allow_upscale"
@@ -177,6 +180,7 @@ struct ProgressRequest: Codable {
     var etaSeconds: Double?
     var uploadedBytes: Int64?
     var outputBytes: Int64?
+    var servedUrl: String?
 
     enum CodingKeys: String, CodingKey {
         case progress, stage, speed
@@ -186,6 +190,7 @@ struct ProgressRequest: Codable {
         case etaSeconds = "eta_seconds"
         case uploadedBytes = "uploaded_bytes"
         case outputBytes = "output_bytes"
+        case servedUrl = "served_url"
     }
 }
 
@@ -326,6 +331,9 @@ struct WorkerCapabilities: Codable {
     var codecs: [String: CodecCapability]
     var encoders: [EncoderInfo]
     var supportsMux: Bool
+    var supportsShot: Bool
+    var supportsServe: Bool
+    var supportsView: Bool
     var hardwareEncodingMode: String
     var hardwareOnly: Bool
     var maxLongEdge: Int?
@@ -340,6 +348,9 @@ struct WorkerCapabilities: Codable {
     enum CodingKeys: String, CodingKey {
         case codecs, encoders
         case supportsMux = "supports_mux"
+        case supportsShot = "supports_shot"
+        case supportsServe = "supports_serve"
+        case supportsView = "supports_view"
         case hardwareEncodingMode = "hardware_encoding_mode"
         case hardwareOnly = "hardware_only"
         case maxLongEdge = "max_long_edge"
@@ -457,6 +468,16 @@ enum JSONValue: Codable, Equatable {
         if case .string(let value) = self { return value }
         return nil
     }
+
+    var numberValue: Double? {
+        if case .number(let value) = self { return value }
+        return nil
+    }
+
+    var boolValue: Bool? {
+        if case .bool(let value) = self { return value }
+        return nil
+    }
 }
 
 /// A job as returned by `/api/jobs`, `/api/jobs/{id}` and job actions.
@@ -493,6 +514,9 @@ struct JobSummary: Codable, Equatable, Identifiable {
     let audio: AudioSpec?
     let priority: Int?
     let metadata: [String: JSONValue]?
+    let spec: [String: JSONValue]?
+    let outputKind: String?
+    let servedUrl: String?
     let requireHardware: Bool?
     let allowUpscale: Bool?
     let attempts: Int?
@@ -520,8 +544,10 @@ struct JobSummary: Codable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, state, codec, resolution, fps, quality, audio, priority, metadata, input, output
-        case progress, stage, speed, error
+        case progress, stage, speed, error, spec
         case jobType = "job_type"
+        case outputKind = "output_kind"
+        case servedUrl = "served_url"
         case videoBitrateKbps = "video_bitrate_kbps"
         case requireHardware = "require_hardware"
         case allowUpscale = "allow_upscale"
@@ -560,7 +586,11 @@ struct JobSummary: Codable, Equatable, Identifiable {
         case "queued": return "Waiting"
         case "claimed": return "Claimed"
         case "downloading": return "Receiving"
+        case "loading": return "Loading page"
+        case "capturing": return "Capturing"
         case "validating": return "Validating"
+        case "serving": return "Serving site"
+        case "viewing": return "Viewing"
         case "encoding", "processing": return "Processing"
         case "verifying": return "Verifying output"
         case "uploading": return "Uploading"

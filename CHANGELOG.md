@@ -4,7 +4,16 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
-_No unreleased changes._
+### Added
+
+- Web job kinds on the PC server, iPhone worker and Python SDK: `web_shot` (WKWebView screenshot as PNG/JPEG, viewport or full page, scale 1–3), `serve` (serve an uploaded site `.zip` from the iPhone over LAN HTTP and report `served_url`, returning an access log JSON) and `view` (browse a page on the phone, tap Capture for screenshots and Done to upload a ZIP with `manifest.json` and `shots/NNN.png`).
+- Server schema v2 with a migration from v1, per-kind `spec_json` validation, `output_kind` and `served_url` fields, capability routing (`supports_shot`, `supports_serve`, `supports_view`), ZIP/PNG/JPEG/JSON output validation, `.zip` input upload validation and media-typed output downloads.
+- SDK methods `submit_web_shot`, `submit_serve`, `submit_view` and `wait_for_served_url`, plus `examples/web_jobs.py`.
+- JobLift settings for web jobs (screenshots, local site server, live view), a live viewer screen with Capture/Done, ZIP extract/write, LocalSiteServer, website screenshot runner and new stage labels for cards, Live Activity and continued-processing tasks.
+
+### Changed
+
+- The Live Activity, Dashboard, Jobs list and job details adapt to web jobs: web stage rails, kind labels and no video timecode.
 
 ## [0.4.0] - 2026-12-20
 

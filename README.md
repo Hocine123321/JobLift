@@ -144,10 +144,47 @@ python examples/delegate.py video.mp4 --server http://192.168.1.100:8765 \
 `examples/node_agent.mjs` is a dependency-free Node.js version. The complete
 HTTP API, job specification and SDK reference are in [server/README.md](server/README.md).
 
+## Web jobs
+
+Besides video, the iPhone can take web screenshots, serve a zipped site on the
+LAN and let a person browse a page before capturing it:
+
+- **Screenshot (`web_shot`)**: loads the URL in `WKWebView` on the iPhone, waits
+  for the page to settle, captures a PNG or JPEG (viewport or full page, scale
+  1–3) and uploads it as the job output.
+- **Local server (`serve`)**: extracts an uploaded site `.zip` into the app's
+  temporary directory and serves it over LAN HTTP on the iPhone, reporting the
+  URL it is listening on (e.g. `http://192.168.1.50:8080/`) through job
+  progress. The access log is uploaded as JSON.
+- **View (`view`)**: opens the URL in a viewer on the phone; a person can look
+  around and tap Capture to add screenshots, then Done; the job uploads a ZIP
+  with `manifest.json` and `shots/NNN.png`.
+
+```python
+shot = client.submit_web_shot("https://example.com/map", width=1280, height=800, full_page=True)
+png = client.wait(shot.id).output_file
+
+site = client.submit_serve("site.zip", serve_seconds=600)
+print("open on the PC:", client.wait_for_served_url(site, timeout=60))
+
+view = client.submit_view("https://example.com/map")
+bundle = client.wait(view.id).output_file   # ZIP: manifest.json + shots/NNN.png
+```
+
+The PC validates PNG/JPEG structure, ZIP paths (no absolute or `..` entries,
+no symlinks, 512 MiB and 20000 entries at most), JSON (16 MiB at most) and
+MP4 output before marking a job completed. `serve` requires an uploaded `.zip`
+input and a reported `served_url` before it can complete. Web jobs only route
+to iPhones whose reported capabilities include the kind
+(`supports_shot`, `supports_serve`, `supports_view`).
+
 ## What the iPhone validates before accepting work
 
 - Job spec: codec, resolution, FPS, bitrate/quality, audio mode, hardware
   requirement and contradictions.
+- Web job spec: the cleaned http(s) URL, screenshot viewport/scale/format,
+  serve duration/port/index, and ZIP entry paths (no absolute, `..`, backslash
+  or symlink entries), before the iPhone loads the page or extracts the archive.
 - Downloaded size and SHA-256 against the PC's declaration.
 - AVFoundation readability, playability, duration and tracks.
 - Runtime VideoToolbox capability list (H.264/HEVC encode, hardware encode and
@@ -197,7 +234,7 @@ never simulated.
 ```bash
 cd server
 pip install -r requirements-dev.txt
-python -m pytest -q          # 70 passed
+python -m pytest -q          # 85 passed
 ```
 
 The iOS tests cover geometry, address normalization, SHA-256, chunk resume and
@@ -270,6 +307,17 @@ or distributing it.
 - **No HDR tone mapping, multi-track audio, multi-source muxing, DRM or
   subtitles.** Unsupported inputs fail with a typed error instead of producing a
   quietly broken file.
+- **Web shots and live view need the app on screen.** `WKWebView` is throttled
+  while its window is off screen, so the page must stay attached to the
+  foreground window; a full-page shot is capped at 16384 pixels and an all-blank
+  shot is rejected as `SHOT_BLANK`. Live view relies on a person tapping
+  Capture; a session with no captures uploads a ZIP with zero shots and says so
+  in `manifest.json`.
+- **The local server is plain LAN HTTP with no authentication.** It only runs
+  while the iPhone app (or its background task) is alive; anyone on the same
+  network can open the reported URL, and iOS may end the session when the app is
+  suspended or when `serve_seconds` elapses. The phone never opens a public
+  tunnel.
 - **No TLS on the LAN.** Tokens protect the API and pairing is LAN-only, but
   traffic is plain HTTP; do not expose the port to the internet.
 - **Quality presets are bitrate targets**, not CRF, because AVFoundation does not

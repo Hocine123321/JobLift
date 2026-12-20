@@ -124,21 +124,38 @@ struct JobsView: View {
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(2)
                     HStack(alignment: .firstTextBaseline) {
-                        TimecodeDisplay(
-                            elapsed: engine.progress?.encodedSeconds,
-                            total: engine.progress?.totalSeconds,
-                            compact: true
-                        )
+                        if let kind = job.webKind {
+                            Text(kind.statusLine(
+                                stage: engine.progress?.stage ?? "loading",
+                                servedUrl: engine.progress?.servedUrl
+                            ))
+                            .font(Theme.mono(12, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        } else {
+                            TimecodeDisplay(
+                                elapsed: engine.progress?.encodedSeconds,
+                                total: engine.progress?.totalSeconds,
+                                compact: true
+                            )
+                        }
                         Spacer()
                         Text(Format.percent(engine.progress?.overall ?? 0))
                             .font(Theme.mono(15, weight: .medium))
                             .foregroundStyle(Theme.accent)
                     }
-                    StageRail(stage: engine.progress?.stage ?? "downloading", compact: true)
+                    StageRail(stage: engine.progress?.stage ?? "downloading", jobType: job.jobType, compact: true)
                     HStack {
-                        Text("\(Format.speed(engine.progress?.speed)) speed, \(Format.eta(engine.progress?.etaSeconds)) left")
-                            .font(Theme.sans(11))
-                            .foregroundStyle(Theme.textTertiary)
+                        if job.isWebJob {
+                            Text("\(job.webKind?.title ?? "Web job") · \(job.outputKindValue.uppercased())")
+                                .font(Theme.sans(11))
+                                .foregroundStyle(Theme.textTertiary)
+                        } else {
+                            Text("\(Format.speed(engine.progress?.speed)) speed, \(Format.eta(engine.progress?.etaSeconds)) left")
+                                .font(Theme.sans(11))
+                                .foregroundStyle(Theme.textTertiary)
+                        }
                         Spacer()
                         Button("Cancel job") { engine.cancelCurrentJob() }
                             .font(Theme.sans(12, weight: .medium))
@@ -279,7 +296,11 @@ struct JobsView: View {
                         Text(job.stageLabel)
                             .font(Theme.sans(10))
                             .foregroundStyle(Theme.textSecondary)
-                        if let codec = job.codec {
+                        if let kind = job.webKind {
+                            Text(kind.shortTitle)
+                                .font(Theme.sans(10))
+                                .foregroundStyle(Theme.textTertiary)
+                        } else if let codec = job.codec {
                             Text(codec.uppercased())
                                 .font(Theme.mono(10))
                                 .foregroundStyle(Theme.textTertiary)
@@ -326,12 +347,14 @@ struct JobsView: View {
                     Text(String(record.jobId.prefix(8)))
                         .font(Theme.mono(10))
                         .foregroundStyle(Theme.textTertiary)
-                    Text(record.codec.uppercased())
+                    Text(record.kindLabel)
                         .font(Theme.mono(10))
                         .foregroundStyle(Theme.textTertiary)
-                    Text(record.resolution)
-                        .font(Theme.sans(10))
-                        .foregroundStyle(Theme.textTertiary)
+                    if !record.isWebJob {
+                        Text(record.resolution)
+                            .font(Theme.sans(10))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                 }
             }
             Spacer()
@@ -413,16 +436,30 @@ struct JobDetailView: View {
                 .tracking(-0.3)
                 .foregroundStyle(Theme.textPrimary)
             if job.isActive || job.state == "queued" {
-                TimecodeDisplay(elapsed: job.encodedSeconds, total: job.totalSeconds, compact: true)
+                if let kind = job.webKind {
+                    Text(kind.statusLine(stage: job.stage ?? "", servedUrl: job.servedUrl))
+                        .font(Theme.mono(11, weight: .medium))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                } else {
+                    TimecodeDisplay(elapsed: job.encodedSeconds, total: job.totalSeconds, compact: true)
+                }
                 ThinProgressBar(value: job.overallFraction)
                 HStack {
                     Text(Format.percent(job.overallFraction))
                         .font(Theme.mono(11, weight: .medium))
                         .foregroundStyle(Theme.textPrimary)
                     Spacer()
-                    Text("\(Format.speed(job.speed)), \(Format.eta(job.etaSeconds)) left")
-                        .font(Theme.sans(10))
-                        .foregroundStyle(Theme.textSecondary)
+                    if job.isWebJob {
+                        Text(job.webKind?.title ?? "Web job")
+                            .font(Theme.sans(10))
+                            .foregroundStyle(Theme.textSecondary)
+                    } else {
+                        Text("\(Format.speed(job.speed)), \(Format.eta(job.etaSeconds)) left")
+                            .font(Theme.sans(10))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
                 }
             }
         }
@@ -431,12 +468,21 @@ struct JobDetailView: View {
     private var specSection: some View {
         detailSection("Specification") {
             KeyValueRow(key: "Job ID", value: job.id)
-            KeyValueRow(key: "Codec", value: (job.codec ?? "—").uppercased())
-            KeyValueRow(key: "Resolution", value: job.resolution ?? "—")
-            KeyValueRow(key: "Frame rate", value: fpsText)
-            KeyValueRow(key: "Quality", value: job.quality?.capitalized ?? "—")
-            KeyValueRow(key: "Video bitrate", value: job.videoBitrateKbps.map { "\($0) kbps" } ?? "—")
-            KeyValueRow(key: "Audio", value: audioText)
+            if let kind = job.webKind {
+                KeyValueRow(key: "Kind", value: kind.title)
+                KeyValueRow(key: "Output kind", value: job.outputKindValue.uppercased())
+                webSpecRows
+                if let served = job.servedUrl, !served.isEmpty {
+                    KeyValueRow(key: "Served URL", value: served)
+                }
+            } else {
+                KeyValueRow(key: "Codec", value: (job.codec ?? "—").uppercased())
+                KeyValueRow(key: "Resolution", value: job.resolution ?? "—")
+                KeyValueRow(key: "Frame rate", value: fpsText)
+                KeyValueRow(key: "Quality", value: job.quality?.capitalized ?? "—")
+                KeyValueRow(key: "Video bitrate", value: job.videoBitrateKbps.map { "\($0) kbps" } ?? "—")
+                KeyValueRow(key: "Audio", value: audioText)
+            }
             KeyValueRow(key: "Priority", value: "\(job.priority ?? 0)")
             KeyValueRow(key: "Attempts", value: "\(job.attempts ?? 0) of \(job.maxAttempts ?? 0)")
             if let metadata = metadataText {
@@ -449,11 +495,50 @@ struct JobDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var webSpecRows: some View {
+        if let spec = job.spec {
+            if let url = spec["url"]?.stringValue {
+                KeyValueRow(key: "URL", value: url)
+            }
+            if let width = spec["width"]?.numberValue, let height = spec["height"]?.numberValue {
+                let scale = spec["scale"]?.numberValue ?? 1
+                KeyValueRow(
+                    key: "Viewport",
+                    value: String(format: "%.0f×%.0f @%gx", width, height, scale)
+                )
+            }
+            if let format = spec["format"]?.stringValue {
+                KeyValueRow(key: "Format", value: format.uppercased())
+            }
+            if let quality = spec["quality"]?.numberValue {
+                KeyValueRow(key: "Quality", value: "\(Int(quality))")
+            }
+            if let wait = spec["wait_ms"]?.numberValue {
+                KeyValueRow(key: "Wait", value: "\(Int(wait)) ms")
+            }
+            if let full = spec["full_page"]?.boolValue {
+                KeyValueRow(key: "Full page", value: full ? "Yes" : "No")
+            }
+            if let seconds = spec["serve_seconds"]?.numberValue {
+                KeyValueRow(key: "Serve for", value: "\(Int(seconds)) s")
+            }
+            if let port = spec["port"]?.numberValue {
+                KeyValueRow(key: "Port", value: Int(port) == 0 ? "Automatic" : "\(Int(port))")
+            }
+            if let index = spec["index"]?.stringValue {
+                KeyValueRow(key: "Index", value: index)
+            }
+        }
+    }
+
     private var transferSection: some View {
         detailSection("Transfer") {
             KeyValueRow(key: "Input", value: job.input?.name ?? "—")
-            KeyValueRow(key: "Input size", value: Format.bytes(job.input?.sizeBytes))
-            KeyValueRow(key: "Input SHA-256", value: shortHash(job.input?.sha256))
+            if let size = job.input?.sizeBytes, size > 0 {
+                KeyValueRow(key: "Input size", value: Format.bytes(size))
+                KeyValueRow(key: "Input SHA-256", value: shortHash(job.input?.sha256))
+            }
             KeyValueRow(key: "Output", value: job.output?.name ?? "—")
             KeyValueRow(key: "Output size", value: Format.bytes(job.output?.sizeBytes))
             KeyValueRow(key: "Output SHA-256", value: shortHash(job.output?.sha256))

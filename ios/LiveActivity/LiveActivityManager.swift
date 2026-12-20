@@ -96,7 +96,8 @@ final class LiveActivityManager: ObservableObject {
             jobId: job.id,
             fileName: job.output.name,
             codec: job.codec.uppercased(),
-            resolution: job.resolution
+            resolution: job.resolution,
+            jobType: job.jobType
         )
         let state = liveState(progress: engine.progress)
         do {

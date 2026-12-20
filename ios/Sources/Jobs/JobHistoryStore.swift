@@ -15,8 +15,19 @@ struct JobHistoryRecord: Codable, Identifiable, Equatable {
     var errorMessage: String?
     var finishedAt: Date
     var retryOf: String?
+    var jobType: String?
 
     var id: String { jobId }
+
+    var webKind: WebJobKind? {
+        jobType.flatMap(WebJobKind.init(rawValue:))
+    }
+
+    var isWebJob: Bool { webKind != nil }
+
+    var kindLabel: String { webKind?.shortTitle ?? codec.uppercased() }
+
+    var detailText: String { webKind?.title ?? resolution }
 
     var stateLabel: String {
         switch state {
@@ -82,6 +93,7 @@ final class JobHistoryStore: ObservableObject {
         errorCode: String? = nil,
         errorMessage: String? = nil,
         retryOf: String? = nil,
+        jobType: String? = nil,
         finishedAt: Date = Date()
     ) {
         let record = JobHistoryRecord(
@@ -97,7 +109,8 @@ final class JobHistoryStore: ObservableObject {
             errorCode: errorCode,
             errorMessage: errorMessage,
             finishedAt: finishedAt,
-            retryOf: retryOf
+            retryOf: retryOf,
+            jobType: jobType
         )
         if let index = records.firstIndex(where: { $0.jobId == jobId }) {
             records[index] = record
@@ -120,7 +133,8 @@ final class JobHistoryStore: ObservableObject {
             durationSeconds: durationSeconds,
             speed: speed,
             errorCode: error?.code,
-            errorMessage: error?.message
+            errorMessage: error?.message,
+            jobType: job.jobType
         )
     }
 
@@ -150,7 +164,8 @@ final class JobHistoryStore: ObservableObject {
                 errorCode: job.error?.code,
                 errorMessage: job.error?.message,
                 finishedAt: Format.parseDate(job.completedAt) ?? Format.parseDate(job.updatedAt) ?? Date(),
-                retryOf: job.retryOf
+                retryOf: job.retryOf,
+                jobType: job.jobType
             )
             if let index = records.firstIndex(where: { $0.jobId == job.id }) {
                 records[index] = record

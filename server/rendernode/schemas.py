@@ -5,12 +5,38 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .security import sanitize_filename, validate_hex_sha256
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+
+
+def clean_url(value: str) -> str:
+    """Validate an http(s) URL used by the web job kinds."""
+
+    if not isinstance(value, str):
+        raise ValueError("url must be a string")
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("url is empty")
+    if len(cleaned) > 2048:
+        raise ValueError("url is longer than 2048 characters")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in cleaned):
+        raise ValueError("url contains control characters")
+    if any(char.isspace() for char in cleaned):
+        raise ValueError("url contains whitespace")
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError as exc:
+        raise ValueError("url is not valid") from exc
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError("url must start with http:// or https://")
+    if not parsed.hostname:
+        raise ValueError("url must include a host")
+    return cleaned
 
 
 class ApiModel(BaseModel):
@@ -38,6 +64,9 @@ class WorkerCapabilities(BaseModel):
     codecs: dict[str, CodecCapability] = Field(default_factory=dict)
     encoders: list[EncoderInfo] = Field(default_factory=list)
     supports_mux: bool = False
+    supports_shot: bool = False
+    supports_serve: bool = False
+    supports_view: bool = False
     max_long_edge: int | None = Field(default=None, ge=16, le=16384)
     max_short_edge: int | None = Field(default=None, ge=16, le=16384)
     preferred_codec: Literal["h264", "hevc"] | None = None
@@ -126,7 +155,11 @@ class ProgressRequest(ApiModel):
     progress: float = Field(ge=0, le=1)
     stage: Literal[
         "downloading",
+        "loading",
+        "capturing",
         "validating",
+        "serving",
+        "viewing",
         "encoding",
         "verifying",
         "uploading",
@@ -139,6 +172,14 @@ class ProgressRequest(ApiModel):
     eta_seconds: float | None = Field(default=None, ge=0)
     uploaded_bytes: int | None = Field(default=None, ge=0)
     output_bytes: int | None = Field(default=None, ge=0)
+    served_url: str | None = Field(default=None, max_length=2048)
+
+    @field_validator("served_url")
+    @classmethod
+    def _check_served_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return clean_url(value)
 
     @model_validator(mode="after")
     def _check_encoding_fields(self) -> "ProgressRequest":
@@ -187,8 +228,20 @@ class AudioSettings(BaseModel):
 class JobCreateRequest(ApiModel):
     input_upload_id: str | None = Field(default=None, max_length=80)
     input_path: str | None = Field(default=None, max_length=4096)
-    job_type: Literal["transcode", "h264", "hevc", "resize", "bitrate", "mux", "compress"] = "transcode"
-    codec: Literal["h264", "hevc", "copy"] = "h264"
+    url: str | None = Field(default=None, max_length=2048)
+    job_type: Literal[
+        "transcode",
+        "h264",
+        "hevc",
+        "resize",
+        "bitrate",
+        "mux",
+        "compress",
+        "web_shot",
+        "serve",
+        "view",
+    ] = "transcode"
+    codec: Literal["h264", "hevc", "copy", "none"] = "h264"
     resolution: str = "source"
     fps: int | Literal["source"] | None = "source"
     quality: Literal["low", "medium", "high"] | None = None
@@ -200,6 +253,7 @@ class JobCreateRequest(ApiModel):
     require_hardware: bool = False
     allow_upscale: bool = False
     output_name: str | None = Field(default=None, max_length=140)
+    spec: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("input_upload_id")
     @classmethod
@@ -238,6 +292,13 @@ class JobCreateRequest(ApiModel):
             return "source"
         raise ValueError("fps must be 'source' or an integer")
 
+    @field_validator("url")
+    @classmethod
+    def _check_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return clean_url(value)
+
     @field_validator("output_name")
     @classmethod
     def _check_output_name(cls, value: str | None) -> str | None:
@@ -246,8 +307,6 @@ class JobCreateRequest(ApiModel):
         cleaned = sanitize_filename(value)
         if not cleaned:
             raise ValueError("output_name is empty")
-        if not cleaned.lower().endswith(".mp4"):
-            cleaned += ".mp4"
         return cleaned
 
     @field_validator("metadata")
@@ -260,8 +319,42 @@ class JobCreateRequest(ApiModel):
             raise ValueError("metadata is larger than 16 KiB")
         return value
 
+    @field_validator("spec")
+    @classmethod
+    def _check_spec(cls, value: dict[str, Any]) -> dict[str, Any]:
+        if len(value) > 40:
+            raise ValueError("spec can contain at most 40 keys")
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > 16 * 1024:
+            raise ValueError("spec is larger than 16 KiB")
+        return value
+
     @model_validator(mode="after")
     def _check_input_source(self) -> "JobCreateRequest":
+        if self.job_type == "web_shot":
+            if self.input_upload_id or self.input_path:
+                raise ValueError("a web_shot job does not take an input_upload_id or input_path")
+            spec_url = self.spec.get("url")
+            if not self.url and not spec_url:
+                raise ValueError("a web_shot job needs a url in spec or the url field")
+            if self.url and spec_url:
+                if not isinstance(spec_url, str) or clean_url(spec_url) != self.url:
+                    raise ValueError("the web_shot spec.url and url field must match")
+            return self
+        if self.job_type == "view":
+            if self.input_upload_id or self.input_path:
+                raise ValueError("a view job does not take an input_upload_id or input_path")
+            if not self.url:
+                raise ValueError("a view job needs a url")
+            return self
+        if self.job_type == "serve":
+            if not self.input_upload_id:
+                raise ValueError("a serve job needs an input_upload_id")
+            if self.input_path or self.url:
+                raise ValueError("a serve job does not take an input_path or url")
+            return self
+        if self.url is not None:
+            raise ValueError("only web_shot, serve and view jobs take a url")
         if bool(self.input_upload_id) == bool(self.input_path):
             raise ValueError("provide exactly one of input_upload_id or input_path")
         return self

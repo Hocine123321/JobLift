@@ -411,19 +411,43 @@ struct ThinProgressBar: View {
     }
 }
 
-/// The four real stages of a render job. Structural, not decorative.
+/// The real stages of a job. Video jobs show receive / encode / verify /
+/// upload; web jobs show the three stages that actually happen on the phone.
 struct StageRail: View {
     let stage: String
+    var jobType: String? = nil
     var compact: Bool = false
 
-    private let stages: [(key: String, label: String)] = [
-        ("downloading", "Receive"),
-        ("encoding", "Encode"),
-        ("verifying", "Verify"),
-        ("uploading", "Upload"),
-    ]
+    private var webKind: WebJobKind? {
+        jobType.flatMap(WebJobKind.init(rawValue:))
+    }
+
+    private var stages: [(key: String, label: String)] {
+        switch webKind {
+        case .webShot:
+            return [("loading", "Load"), ("capturing", "Capture"), ("uploading", "Upload")]
+        case .serve:
+            return [("loading", "Start"), ("serving", "Serve"), ("uploading", "Upload")]
+        case .view:
+            return [("loading", "Open"), ("viewing", "Capture"), ("uploading", "Upload")]
+        case .none:
+            return [
+                ("downloading", "Receive"),
+                ("encoding", "Encode"),
+                ("verifying", "Verify"),
+                ("uploading", "Upload"),
+            ]
+        }
+    }
 
     private var activeIndex: Int {
+        if webKind != nil {
+            switch stage {
+            case "downloading", "loading", "queued", "claimed": return 0
+            case "uploading", "completed": return 2
+            default: return 1
+            }
+        }
         switch stage {
         case "validating": return 1
         case "encoding": return 1
