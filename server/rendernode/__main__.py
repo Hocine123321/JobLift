@@ -9,7 +9,7 @@ from pathlib import Path
 from .config import Settings
 from .db import Database, now
 from .discovery import lan_ipv4_addresses
-from .serializers import job_to_dict, server_info, worker_to_dict
+from .serializers import server_info, worker_to_dict
 from .workers.service import PairingService, WorkerService, get_server_id
 
 
@@ -45,6 +45,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     print(f"  listening: http://{settings.host}:{settings.port}")
     for url in urls:
         print(f"  LAN URL  : {url}")
+    if urls:
+        print(f"  API docs : {urls[0]}/api/docs")
     print(f"  agent API token: {settings.api_token}  (file: {settings.api_token_file})")
     print("  pair an iPhone: python -m rendernode pair" + (f" --data-dir {settings.data_dir}" if args.data_dir else ""))
     print("  local input paths: " + ("enabled" if settings.allow_local_input else "disabled (use uploads)"))
@@ -75,23 +77,41 @@ def cmd_status(args: argparse.Namespace) -> int:
     payload = workers.status_payload(now_ts=timestamp)
     print(f"server: {payload['server']['name']} ({payload['server']['id']}) protocol {payload['server']['protocol_version']}")
     print(f"workers: {payload['summary']['online']} online, {payload['summary']['available']} available, {payload['summary']['total']} total")
-    for worker in payload["workers"]:
-        print(
-            f"  - {worker['name']} [{worker['availability']}] model={worker['model'] or '?'} "
-            f"battery={worker['battery_level']} thermal={worker['thermal_state']} job={worker['current_job_id']}"
-        )
     from .jobs.service import JobService
     from .storage.uploads import UploadStore
 
     jobs = JobService(settings, db, UploadStore(settings, db))
-    rows = jobs.list_jobs(limit=20)
-    print(f"recent jobs: {len(rows)}")
-    for row in rows:
-        view = job_to_dict(row)
-        print(
-            f"  - {view['id']} [{view['state']}] {view['codec']} {view['resolution']} "
-            f"progress={view['progress']:.0%} stage={view['stage']} error={view['error']['code'] if view['error'] else '-'}"
+    views = jobs.public_jobs(jobs.list_jobs(limit=20))
+    by_id = {view["id"]: view for view in views}
+    for worker in payload["workers"]:
+        current_id = worker["current_job_id"]
+        current = by_id.get(current_id) if current_id else None
+        current_text = (
+            f"{current_id} ({current['stage']} {current['progress']:.0%})"
+            if current is not None
+            else str(current_id or "-")
         )
+        battery = "?" if worker["battery_level"] is None else f"{worker['battery_level']:.0%}"
+        print(
+            f"  - {worker['name']} [{worker['availability']}] "
+            f"{'online' if worker['online'] else 'offline'} "
+            f"last_seen={worker['last_seen_at']} model={worker['model'] or '?'} "
+            f"battery={battery} thermal={worker['thermal_state']} job={current_text}"
+        )
+    print(f"recent jobs: {len(views)}")
+    for view in views:
+        error = view["error"]
+        error_text = f"{error['code']}: {error['message']}" if error else "-"
+        print(
+            f"  - {view['id']} [{view['state']}] {view['job_type']} {view['codec']} "
+            f"{view['resolution']} attempts={view['attempts']}/{view['max_attempts']} "
+            f"worker={view['worker_id'] or '-'} progress={view['progress']:.0%} "
+            f"stage={view['stage']} error={error_text}"
+        )
+        if view["queue_reason"]:
+            print(f"      waiting: {view['queue_reason']} ({view['waiting_for_capability']})")
+        if view["served_url"]:
+            print(f"      served: {view['served_url']}")
     return 0
 
 

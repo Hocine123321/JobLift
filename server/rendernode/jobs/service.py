@@ -107,6 +107,22 @@ def _capabilities_can_run(capabilities: dict[str, Any], row: sqlite3.Row) -> boo
     return True
 
 
+def _required_capability(row: sqlite3.Row) -> str:
+    job_type = str(row["job_type"])
+    if job_type == "web_shot":
+        return "supports_shot"
+    if job_type == "serve":
+        return "supports_serve"
+    if job_type == "view":
+        return "supports_view"
+    codec = str(row["codec"])
+    if codec == "copy":
+        return "supports_mux"
+    if bool(row["require_hardware"]):
+        return f"{codec} hardware encode"
+    return f"{codec} encode"
+
+
 class JobService:
     def __init__(self, settings: Settings, db: Database, uploads: UploadStore) -> None:
         self.settings = settings
@@ -120,6 +136,78 @@ class JobService:
         if row is None:
             raise ApiError(404, "JOB_NOT_FOUND", "job does not exist")
         return row
+
+    def _queue_diagnostic(
+        self, connection: sqlite3.Connection, row: sqlite3.Row
+    ) -> tuple[str | None, str | None]:
+        """Explain why a queued job has not been claimed yet."""
+
+        if row["state"] != "queued":
+            return None, None
+        needed = _required_capability(row)
+        workers = connection.execute("SELECT * FROM workers").fetchall()
+        capable: list[sqlite3.Row] = []
+        for worker in workers:
+            capabilities = json_loads(worker["capabilities_json"], {})
+            if not _capabilities_can_run(capabilities, row):
+                continue
+            capable.append(worker)
+        if not capable:
+            return "waiting_for_capability", needed
+        timestamp = now()
+        online = [
+            worker
+            for worker in capable
+            if timestamp - float(worker["last_seen_at"]) <= self.settings.offline_after_seconds
+        ]
+        if not online:
+            return "waiting_for_worker_online", needed
+        if all(str(worker["availability"]) == "paused" for worker in online):
+            return "workers_paused", needed
+        if all(str(worker["availability"]) == "busy" for worker in online):
+            return "workers_busy", needed
+        return None, needed
+
+    def public_jobs(self, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+        queued = [row for row in rows if row["state"] == "queued"]
+        diagnostics: dict[str, tuple[str | None, str | None]] = {}
+        if queued:
+            with self.db.read() as connection:
+                for row in queued:
+                    diagnostics[str(row["id"])] = self._queue_diagnostic(connection, row)
+        views: list[dict[str, Any]] = []
+        for row in rows:
+            reason, needed = diagnostics.get(str(row["id"]), (None, None))
+            views.append(
+                job_to_dict(
+                    row,
+                    queue_reason=reason,
+                    waiting_for_capability=needed,
+                )
+            )
+        return views
+
+    def public_job(self, row: sqlite3.Row) -> dict[str, Any]:
+        return self.public_jobs([row])[0]
+
+    def events(self, job_id: str) -> list[dict[str, Any]]:
+        """The attempt and state history for one job, oldest first."""
+
+        with self.db.read() as connection:
+            self._get_or_404(connection, job_id)
+            rows = connection.execute(
+                "SELECT id, event_type, at, data_json FROM job_events WHERE job_id = ? ORDER BY id",
+                (job_id,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "event_type": row["event_type"],
+                "at": iso(row["at"]),
+                "data": json_loads(row["data_json"], {}),
+            }
+            for row in rows
+        ]
 
     def get(self, job_id: str) -> sqlite3.Row:
         with self.db.read() as connection:
@@ -761,7 +849,7 @@ class JobService:
             """
             UPDATE jobs SET state = 'failed', stage = 'failed', error_code = ?, error_message = ?,
                 completed_at = ?, lease_token_hash = NULL, lease_expires_at = NULL,
-                worker_id = NULL, output_path = NULL, output_upload_id = NULL, updated_at = ?
+                output_path = NULL, output_upload_id = NULL, updated_at = ?
             WHERE id = ?
             """,
             (code, message, ts, ts, row["id"]),

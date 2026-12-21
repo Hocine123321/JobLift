@@ -70,7 +70,10 @@ A worker can be revoked by deleting its row: `sqlite3 ~/.rendernode/rendernode.s
   leased job also needs `X-Lease-Token: <lease token>` on `ack`, `progress`,
   `fail`, `release`, `input`, `output` and `complete` calls.
 - **Agents** send `Authorization: Bearer <api token>` when not calling from the
-  server machine itself (loopback without a token is trusted as the local agent).
+  server machine itself. A loopback call without a token is trusted as the local
+  agent only when its `Host` header is `localhost`, a loopback address or one of
+  this machine's LAN addresses; this blocks DNS-rebinding pages that resolve a
+  foreign host name to 127.0.0.1.
 
 ## HTTP API
 
@@ -120,11 +123,22 @@ Agent API:
 | POST | `/api/jobs` | create a job (see below) |
 | GET | `/api/jobs` | `?state=queued,processing&worker_id=&limit=` |
 | GET | `/api/jobs/{id}` | job status |
+| GET | `/api/jobs/{id}/events` | attempt and state history (`created`, `claimed`, `acknowledged`, `requeued`, `failed`, `canceled`, `completed`, …) |
 | GET | `/api/jobs/{id}/wait?timeout=30` | long-poll until terminal state or timeout |
 | POST | `/api/jobs/{id}/cancel` | cancel; active workers see `cancel_requested` |
 | POST | `/api/jobs/{id}/retry` | new queued job with `retry_of` |
 | DELETE | `/api/jobs/{id}` | delete a finished job and its output |
 | GET | `/api/jobs/{id}/output` | completed output bytes, supports `Range`; `409` if not completed, `410` if expired |
+
+Job JSON always includes `worker_id` (also for failed jobs, naming the worker
+that last held the lease), `error_code` and `error_message` top-level, and the
+nested `error: {code, message}`. A queued job also carries `queue_reason`
+(`waiting_for_capability`, `waiting_for_worker_online`, `workers_paused`,
+`workers_busy` or `null`) and `waiting_for_capability` (for example
+`supports_shot`, `h264 encode` or `supports_mux`).
+
+The OpenAPI schema is served at `/api/openapi.json` (and `/openapi.json`); the
+interactive docs are at `/api/docs`.
 
 ### Job specification
 
@@ -198,6 +212,12 @@ The PC re-validates every output before marking a job completed: PNG
 structure/IHDR/IEND, JPEG SOI/SOF/EOI, ZIP (≤ 20000 entries, ≤ 512 MiB unpacked,
 no absolute, `..`, backslash or symlink entries, CRC check) and JSON (≤ 16 MiB,
 must parse).
+
+The phone captures full-page shots in viewport-sized tiles stitched into one
+image (≤ 16384 px tall and ≤ 64 megapixels); `web_shot` and `view` may run
+more slowly when iOS throttles the app in the background or the screen is
+locked, and load failures report the failing URL, stage, HTTP status when known
+and a `NSURLErrorDomain`/`WebKitErrorDomain` hint.
 
 ## Job states
 
@@ -306,5 +326,9 @@ real uvicorn server.
   uploads or files inside `--input-root`; upload names are sanitised; uploads and
   outputs are stored under server-generated names.
 - Bearer tokens are not logged; uploads are validated before use.
+- Loopback agent trust requires a local `Host` header (localhost, a loopback
+  address or a LAN address of the server), which blocks DNS-rebinding requests;
+  the Python server keeps the agent token in a 0600 file in its data directory
+  (OS keychain storage is left to the OS-specific client).
 - Traffic is plain HTTP on the LAN (no TLS); do not expose the port to the
   internet.

@@ -102,6 +102,12 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(routes_worker_jobs.router, prefix="/api", tags=["worker-jobs"])
     app.include_router(routes_agent.router, prefix="/api", tags=["agent"])
 
+    @app.get("/openapi.json", include_in_schema=False)
+    def openapi_alias() -> dict:
+        """Alias for /api/openapi.json so generic OpenAPI clients find it."""
+
+        return app.openapi()
+
     @app.get("/healthz", include_in_schema=False)
     def healthz() -> dict:
         from ..serializers import iso

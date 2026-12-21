@@ -45,7 +45,7 @@ def test_expired_pair_code_is_rejected(settings_factory):
 
     settings = settings_factory(pair_code_ttl_seconds=0.05)
     app = create_app(settings)
-    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as client:
         import time
 
         code = client.post("/api/pair/codes", json={"ttl_seconds": 0.05}).json()["code"]
@@ -63,7 +63,7 @@ def test_pairing_rate_limit_blocks_after_repeated_failures(settings_factory):
 
     settings = settings_factory(pair_rate_limit=3, pair_rate_window_seconds=60.0)
     app = create_app(settings)
-    with TestClient(app, client=("127.0.0.1", 50000)) as client:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as client:
         client.post("/api/pair/codes", json={})
         body = {"code": "000000", "worker_name": "Phone", "model": "", "os_version": "", "app_version": "", "protocol_version": PROTOCOL_VERSION}
         codes = [client.post("/api/pair/complete", json=body).status_code for _ in range(5)]
@@ -152,3 +152,27 @@ def test_register_validates_worker_name(client):
         headers=worker["headers"],
     )
     assert response.status_code == 422
+
+
+def test_loopback_agent_trust_requires_a_local_host_header(app):
+    with TestClient(app, base_url="http://rebind.example", client=("127.0.0.1", 50000)) as rebinding:
+        denied = rebinding.get("/api/workers/status")
+        assert denied.status_code == 401
+        assert "Host header" in denied.json()["error"]["message"]
+        allowed = rebinding.get(
+            "/api/workers/status", headers={"Authorization": f"Bearer {AGENT_TOKEN}"}
+        )
+        assert allowed.status_code == 200
+    with TestClient(app, base_url="http://localhost:8765", client=("127.0.0.1", 50000)) as named:
+        assert named.get("/api/workers/status").status_code == 200
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as local:
+        assert local.get("/api/workers/status").status_code == 200
+
+
+def test_openapi_schema_is_available(client):
+    for path in ("/openapi.json", "/api/openapi.json"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        schema = response.json()
+        assert "/api/jobs" in schema["paths"]
+        assert "/api/jobs/{job_id}/events" in schema["paths"]

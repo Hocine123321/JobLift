@@ -31,6 +31,15 @@ _No unreleased changes._
 
 - The Live Activity, Dashboard, Jobs list and job details adapt to web jobs: web stage rails, kind labels and no video timecode.
 
+### Fixed
+
+- Failed jobs keep the last worker that held the lease; job JSON carries top-level `error_code`/`error_message` beside `error`, and `GET /api/jobs/{id}/events` returns the attempt history.
+- Queued jobs report why they wait (`queue_reason`, `waiting_for_capability`).
+- Web screenshots capture full pages in stitched tiles (capped at 16384 px and 64 MP), use an opaque white background with readable non-HTML text, reject near-blank output as `SHOT_BLANK`, and include the URL, stage, HTTP status and WebKit/URL error hint in load failures.
+- Web shots can use a backgrounded window scene; the silent audio keep-alive retries after audio interruptions and route changes, and Settings shows its state.
+- Thermal `.serious` no longer blocks new jobs and runs them at a lower bitrate target; only `.critical` pauses work.
+- Loopback agent trust requires a local `Host` header (DNS-rebinding guard); `/openapi.json` aliases `/api/openapi.json`; `rendernode status` shows last seen, keep-alive and queue reasons, and `served_url`.
+
 ## [0.4.0] - 2026-12-20
 
 ### Changed

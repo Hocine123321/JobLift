@@ -12,7 +12,6 @@ from fastapi import APIRouter, Depends, Request, Response
 from ..errors import ApiError
 from ..schemas import InputUploadInitRequest, JobCreateRequest
 from ..security import sanitize_filename
-from ..serializers import job_to_dict
 from ..storage.files import file_stream_response
 from ..storage.media import OUTPUT_MEDIA_TYPES
 from .deps import Caller, read_chunk_body, require_agent, require_any
@@ -100,8 +99,9 @@ def finalize_input_upload(
 def create_job(
     request: Request, body: JobCreateRequest, caller: Caller = Depends(require_agent)
 ) -> dict:
-    job = request.app.state.jobs.create_job(body)
-    return job_to_dict(job)
+    services = request.app.state
+    job = services.jobs.create_job(body)
+    return services.jobs.public_job(job)
 
 
 @router.get("/jobs")
@@ -125,12 +125,20 @@ def list_jobs(
         ordered = sorted(rows.values(), key=lambda row: row["created_at"], reverse=True)[:limit]
     else:
         ordered = services.jobs.list_jobs(states=states, worker_id=worker_id, limit=limit)
-    return {"jobs": [job_to_dict(row) for row in ordered]}
+    return {"jobs": services.jobs.public_jobs(ordered)}
 
 
 @router.get("/jobs/{job_id}")
 def get_job(request: Request, job_id: str, caller: Caller = Depends(require_any)) -> dict:
-    return job_to_dict(request.app.state.jobs.get(job_id))
+    services = request.app.state
+    return services.jobs.public_job(services.jobs.get(job_id))
+
+
+@router.get("/jobs/{job_id}/events")
+def job_events(
+    request: Request, job_id: str, caller: Caller = Depends(require_any)
+) -> dict:
+    return {"events": request.app.state.jobs.events(job_id)}
 
 
 @router.get("/jobs/{job_id}/wait")
@@ -145,15 +153,16 @@ async def wait_job(
     while True:
         job = services.jobs.get(job_id)
         if job["state"] in TERMINAL or time.monotonic() >= deadline:
-            return job_to_dict(job)
+            return services.jobs.public_job(job)
         await asyncio.sleep(0.2)
 
 
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(request: Request, job_id: str, caller: Caller = Depends(require_any)) -> dict:
+    services = request.app.state
     worker_id = caller.worker["id"] if caller.role == "worker" else None
-    job = request.app.state.jobs.cancel(job_id, worker_id=worker_id)
-    return job_to_dict(job)
+    job = services.jobs.cancel(job_id, worker_id=worker_id)
+    return services.jobs.public_job(job)
 
 
 @router.post("/jobs/{job_id}/retry", status_code=201)
@@ -164,7 +173,7 @@ def retry_job(request: Request, job_id: str, caller: Caller = Depends(require_an
         if current["worker_id"] not in (None, caller.worker["id"]):
             raise ApiError(403, "FORBIDDEN", "workers can only retry their own jobs")
     job = services.jobs.retry(job_id)
-    return job_to_dict(job)
+    return services.jobs.public_job(job)
 
 
 @router.delete("/jobs/{job_id}", status_code=204)

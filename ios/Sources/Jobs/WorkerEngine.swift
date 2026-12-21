@@ -34,6 +34,8 @@ final class WorkerEngine: ObservableObject {
     @Published private(set) var registrationNeeded: Bool = true
     @Published private(set) var lastJobFinishedAt: Date?
     @Published private(set) var lastFinishSignal: JobFinishSignal?
+    /// True while the silent audio loop is keeping the app alive in the background.
+    @Published private(set) var backgroundKeepAliveActive: Bool = false
 
     private enum AbortReason {
         case userCancel
@@ -100,7 +102,7 @@ final class WorkerEngine: ObservableObject {
         guard connection.isPaired, connection.client != nil, !manualPause, settings.autoAcceptJobs else { return false }
         guard environment.isNetworkSatisfied else { return false }
         if settings.wifiOnlyTransfer && !environment.isOnWiFi { return false }
-        if environment.thermalState == .serious || environment.thermalState == .critical { return false }
+        if environment.thermalState == .critical { return false }
         if environment.lowPowerMode { return false }
         if settings.isBatteryLow(battery: environment.batteryLevel, charging: environment.isCharging) { return false }
         if environment.freeDiskBytes > 0 && environment.freeDiskBytes < AppSettings.minimumFreeStorageBytes {
@@ -112,7 +114,7 @@ final class WorkerEngine: ObservableObject {
     var availabilityLabel: String {
         if !connection.isPaired { return "Not paired" }
         if manualPause || !settings.autoAcceptJobs { return "Paused" }
-        if environment.thermalState == .serious || environment.thermalState == .critical {
+        if environment.thermalState == .critical {
             return "Thermal hold"
         }
         if settings.isBatteryLow(battery: environment.batteryLevel, charging: environment.isCharging) {
@@ -121,6 +123,7 @@ final class WorkerEngine: ObservableObject {
         if settings.wifiOnlyTransfer && !environment.isOnWiFi { return "Waiting for Wi-Fi" }
         if !environment.isNetworkSatisfied { return "No network" }
         if environment.lowPowerMode { return "Low power mode" }
+        if environment.thermalState == .serious { return "Thermal throttling" }
         return "Accepting jobs"
     }
 
@@ -195,6 +198,7 @@ final class WorkerEngine: ObservableObject {
         jobTask?.cancel()
         endBackgroundTask()
         backgroundKeeper.stop()
+        backgroundKeepAliveActive = false
         if #available(iOS 26.0, *) {
             continuedProcessing.stop()
         }
@@ -721,6 +725,10 @@ final class WorkerEngine: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = settings.keepScreenAwake && currentJob != nil
             updateBackgroundWork()
             backgroundKeeper.ensureRunning()
+            let keepAliveActive = backgroundKeeper.isActive
+            if backgroundKeepAliveActive != keepAliveActive {
+                backgroundKeepAliveActive = keepAliveActive
+            }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
     }
@@ -777,6 +785,10 @@ final class WorkerEngine: ObservableObject {
             backgroundKeeper.start()
         } else {
             backgroundKeeper.stop()
+        }
+        let keepAliveActive = backgroundKeeper.isActive
+        if backgroundKeepAliveActive != keepAliveActive {
+            backgroundKeepAliveActive = keepAliveActive
         }
     }
 

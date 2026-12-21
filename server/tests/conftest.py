@@ -54,8 +54,11 @@ def app(settings: Settings):
 
 @pytest.fixture
 def client(app):
-    # 127.0.0.1 makes the caller "loopback", which the server trusts as the agent.
-    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
+    # 127.0.0.1 makes the caller "loopback", which the server trusts as the agent
+    # when the Host header is also local.
+    with TestClient(
+        app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)
+    ) as test_client:
         yield test_client
 
 

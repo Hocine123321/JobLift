@@ -587,6 +587,74 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertTrue(WebsiteShotRunner.isUniformRGBA(Data(), width: 0, height: 0))
     }
 
+    func testNearBlankRasterDetection() {
+        let nearBlack = Data([
+            0, 0, 0, 255, 0, 0, 2, 255,
+            0, 1, 0, 255, 2, 0, 0, 255,
+        ])
+        XCTAssertTrue(WebsiteShotRunner.isNearlyUniformRGBA(nearBlack, width: 2, height: 2))
+        var page = Data(repeating: 255, count: 4 * 4 * 4)
+        page[0] = 0
+        page[1] = 0
+        page[2] = 0
+        XCTAssertFalse(WebsiteShotRunner.isNearlyUniformRGBA(page, width: 4, height: 4))
+        XCTAssertTrue(WebsiteShotRunner.isNearlyUniformRGBA(Data(), width: 0, height: 0))
+    }
+
+    func testLoadFailureMessageDescribesUrlStageAndReason() {
+        let url = URL(string: "https://example.com/map/index.html")!
+        let timedOut = NSError(
+            domain: NSURLErrorDomain,
+            code: -1001,
+            userInfo: [NSLocalizedDescriptionKey: "The request timed out."]
+        )
+        let message = WebsiteShotRunner.describeLoadFailure(
+            url: url,
+            error: timedOut,
+            stage: "provisional navigation",
+            httpStatus: nil
+        )
+        XCTAssertTrue(message.contains("https://example.com/map/index.html"))
+        XCTAssertTrue(message.contains("provisional navigation"))
+        XCTAssertTrue(message.contains("-1001"))
+        XCTAssertTrue(message.contains("local network"))
+
+        let interrupted = NSError(
+            domain: "WebKitErrorDomain",
+            code: 102,
+            userInfo: [NSLocalizedDescriptionKey: "Frame load interrupted"]
+        )
+        let withStatus = WebsiteShotRunner.describeLoadFailure(
+            url: url,
+            error: interrupted,
+            stage: "navigation",
+            httpStatus: 403
+        )
+        XCTAssertTrue(withStatus.contains("HTTP 403"))
+        XCTAssertTrue(withStatus.contains("WebKitErrorDomain 102"))
+    }
+
+    func testFullPageCaptureCaps() {
+        let spec = try! WebShotSpec(spec: [
+            "url": .string("https://example.com/"),
+            "width": .number(800),
+            "height": .number(600),
+            "scale": .number(2),
+            "full_page": .bool(true),
+        ])
+        XCTAssertEqual(WebsiteShotRunner.maxOutputHeightPixels(for: spec), 16_384)
+        XCTAssertEqual(WebsiteShotRunner.maxContentHeight(for: spec), 8_192)
+        let wide = try! WebShotSpec(spec: [
+            "url": .string("https://example.com/"),
+            "width": .number(4096),
+            "height": .number(2160),
+            "scale": .number(2),
+            "full_page": .bool(true),
+        ])
+        XCTAssertEqual(WebsiteShotRunner.maxOutputHeightPixels(for: wide), 7_812)
+        XCTAssertEqual(WebsiteShotRunner.maxContentHeight(for: wide), 3_906)
+    }
+
     @MainActor
     func testBlankImageDetection() {
         let format = UIGraphicsImageRendererFormat()
@@ -604,6 +672,13 @@ final class RenderNodeTests: XCTestCase {
             context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
         }
         XCTAssertFalse(WebsiteShotRunner.isBlank(varied))
+        let nearBlack = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.black.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            UIColor(white: 0.008, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        XCTAssertTrue(WebsiteShotRunner.isBlank(nearBlack))
     }
 
     @MainActor

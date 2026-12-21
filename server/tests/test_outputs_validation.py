@@ -201,7 +201,7 @@ def test_output_upload_rejects_other_workers_and_bad_outputs(client, settings_fa
 
     # Output larger than max_output_bytes is refused before any data is sent.
     app = create_app(settings_factory(max_output_bytes=100))
-    with TestClient(app, client=("127.0.0.1", 50000)) as small:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as small:
         upload = upload_input(small, INPUT)
         assert _submit(small, upload["upload_id"]).status_code == 201
         w = pair_worker(small, "Small")
@@ -256,7 +256,7 @@ def test_input_upload_input_too_large(settings_factory):
     from rendernode.api.app import create_app
 
     app = create_app(settings_factory(max_input_bytes=100))
-    with TestClient(app, client=("127.0.0.1", 50000)) as small:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as small:
         response = small.post(
             "/api/uploads/inputs",
             json={"filename": "clip.mp4", "size_bytes": 200, "sha256": "a" * 64},
@@ -319,7 +319,7 @@ def test_local_input_works_when_enabled_and_paths_are_contained(settings_factory
 
     settings = settings_factory(allow_local_input=True, allowed_input_roots=(tmp_path,))
     app = create_app(settings)
-    with TestClient(app, client=("127.0.0.1", 50000)) as server:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as server:
         inside = tmp_path / "inside.mp4"
         inside.write_bytes(INPUT)
         created = server.post("/api/jobs", json={"input_path": str(inside), "codec": "h264", "quality": "high"})

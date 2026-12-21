@@ -16,11 +16,13 @@ import zipfile
 import zlib
 
 import httpx
+from fastapi.testclient import TestClient
 
 from conftest import AGENT_TOKEN
 from helpers import (
     PROTOCOL_VERSION,
     claim,
+    heartbeats,
     lease_headers,
     make_mp4,
     pair_worker,
@@ -28,6 +30,7 @@ from helpers import (
     upload_input,
 )
 from rendernode import RenderNodeClient
+from rendernode.api.app import create_app
 from rendernode.db import Database
 
 PAGE_URL = "https://example.com/map/index.html"
@@ -540,6 +543,85 @@ def test_capability_routing_for_web_jobs(client):
     assert claim(client, shot_worker)["id"] == shot_job["id"]
     assert claim(client, serve_worker)["id"] == serve_job["id"]
     assert claim(client, view_worker)["id"] == view_job["id"]
+
+
+# ------------------------------------------------------------------- diagnostics
+
+
+def test_queued_web_jobs_explain_what_they_wait_for(client):
+    job = _create(client, {"job_type": "web_shot", "url": PAGE_URL}).json()
+    view = client.get(f"/api/jobs/{job['id']}").json()
+    assert view["queue_reason"] == "waiting_for_capability"
+    assert view["waiting_for_capability"] == "supports_shot"
+    listed = client.get("/api/jobs").json()["jobs"]
+    assert any(
+        item["id"] == job["id"]
+        and item["queue_reason"] == "waiting_for_capability"
+        and item["waiting_for_capability"] == "supports_shot"
+        for item in listed
+    )
+
+    worker = _web_worker(client, shot=True, serve=False, view=False)
+    view = client.get(f"/api/jobs/{job['id']}").json()
+    assert view["queue_reason"] is None
+    assert view["waiting_for_capability"] == "supports_shot"
+
+    heartbeats(client, worker, availability="paused")
+    view = client.get(f"/api/jobs/{job['id']}").json()
+    assert view["queue_reason"] == "workers_paused"
+    heartbeats(client, worker, availability="idle")
+    view = client.get(f"/api/jobs/{job['id']}").json()
+    assert view["queue_reason"] is None
+
+
+def test_queued_web_job_reports_worker_offline(settings_factory):
+    settings = settings_factory(offline_after_seconds=0.1, sweeper_interval_seconds=5.0)
+    app = create_app(settings)
+    with TestClient(
+        app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)
+    ) as fast:
+        job = _create(fast, {"job_type": "web_shot", "url": PAGE_URL}).json()
+        worker = _web_worker(fast, shot=True, serve=False, view=False)
+        time.sleep(0.2)
+        view = fast.get(f"/api/jobs/{job['id']}").json()
+        assert view["queue_reason"] == "waiting_for_worker_online"
+        assert view["waiting_for_capability"] == "supports_shot"
+        heartbeats(fast, worker, availability="idle")
+        view = fast.get(f"/api/jobs/{job['id']}").json()
+        assert view["queue_reason"] is None
+
+
+def test_failed_job_keeps_worker_and_exposes_errors_and_events(client):
+    worker = _web_worker(client, shot=True, serve=False, view=False)
+    job, _, headers = _started_web_job(
+        client, worker, {"job_type": "web_shot", "url": PAGE_URL}
+    )
+    job_id = job["id"]
+    message = "Web screenshots need JobLift in the foreground."
+    failed = client.post(
+        f"/api/jobs/{job_id}/fail",
+        json={"code": "APP_BACKGROUNDED", "message": message, "retryable": False},
+        headers=headers,
+    )
+    assert failed.status_code == 200, failed.text
+    body = failed.json()
+    assert body["state"] == "failed"
+    assert body["worker_id"] == worker["worker_id"]
+    assert body["error"] == {"code": "APP_BACKGROUNDED", "message": message}
+    assert body["error_code"] == "APP_BACKGROUNDED"
+    assert body["error_message"] == message
+
+    listed = client.get("/api/jobs", params={"state": "failed"}).json()["jobs"]
+    assert any(item["id"] == job_id and item["worker_id"] == worker["worker_id"] for item in listed)
+    events = client.get(f"/api/jobs/{job_id}/events").json()["events"]
+    assert [event["event_type"] for event in events] == [
+        "created",
+        "claimed",
+        "acknowledged",
+        "failed",
+    ]
+    assert events[-1]["data"] == {"code": "APP_BACKGROUNDED", "message": message}
+    assert events[-1]["at"].endswith("Z")
 
 
 # ---------------------------------------------------------------- web_shot run

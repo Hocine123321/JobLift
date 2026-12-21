@@ -155,6 +155,16 @@ class Job:
         value = self.raw.get("served_url")
         return str(value) if value else None
 
+    @property
+    def queue_reason(self) -> str | None:
+        value = self.raw.get("queue_reason")
+        return str(value) if value else None
+
+    @property
+    def waiting_for_capability(self) -> str | None:
+        value = self.raw.get("waiting_for_capability")
+        return str(value) if value else None
+
 
 @dataclass
 class WorkerInfo:
@@ -591,6 +601,13 @@ class RenderNodeClient:
 
     def get_job(self, job_id: str) -> Job:
         return Job.from_dict(self._json("GET", f"/api/jobs/{job_id}"))
+
+    def job_events(self, job_id: str) -> list[dict[str, Any]]:
+        """The job's attempt and state history, oldest event first."""
+
+        payload = self._json("GET", f"/api/jobs/{job_id}/events")
+        events = payload.get("events")
+        return list(events) if isinstance(events, list) else []
 
     def list_jobs(
         self,

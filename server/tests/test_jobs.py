@@ -170,7 +170,7 @@ def test_lease_expiry_requeues_and_stale_worker_is_fenced(client, settings_facto
 
     settings = settings_factory(lease_seconds=0.3, sweeper_interval_seconds=0.1)
     app = create_app(settings)
-    with TestClient(app, client=("127.0.0.1", 50000)) as fast:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as fast:
         upload = upload_input(fast, INPUT)
         job = submit_job(fast, upload_id=upload["upload_id"], max_attempts=2)
         phone_a = setup_worker(fast, "Phone A")
@@ -235,7 +235,7 @@ def test_lease_exhaustion_marks_failed(settings_factory):
 
     settings = settings_factory(lease_seconds=0.25, sweeper_interval_seconds=0.1)
     app = create_app(settings)
-    with TestClient(app, client=("127.0.0.1", 50000)) as fast:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as fast:
         upload = upload_input(fast, INPUT)
         job = submit_job(fast, upload_id=upload["upload_id"], max_attempts=1)
         worker = setup_worker(fast)
@@ -341,7 +341,7 @@ def test_cancel_requested_without_worker_response_ends_at_lease_expiry(settings_
 
     settings = settings_factory(lease_seconds=0.3, sweeper_interval_seconds=0.1)
     app = create_app(settings)
-    with TestClient(app, client=("127.0.0.1", 50000)) as fast:
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000)) as fast:
         upload = upload_input(fast, INPUT)
         job = submit_job(fast, upload_id=upload["upload_id"], max_attempts=3)
         worker = setup_worker(fast)

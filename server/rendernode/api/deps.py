@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from fastapi import Request
 
+from ..discovery import lan_ipv4_addresses
 from ..errors import ApiError
 from ..security import bearer_token, hash_secret, safe_equal
 
@@ -34,6 +35,45 @@ def is_loopback_host(host: str | None) -> bool:
         return ipaddress.ip_address(host.strip()).is_loopback
     except ValueError:
         return False
+
+
+def request_hostname(request: Request) -> str | None:
+    """The bare host name from the Host header, without a port."""
+
+    raw = request.headers.get("host")
+    if not raw:
+        return None
+    value = raw.strip().lower()
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            return None
+        return value[1:end] or None
+    if value.count(":") == 1:
+        hostname = value.partition(":")[0]
+        return hostname or None
+    return value or None
+
+
+def is_trusted_loopback_host(request: Request) -> bool:
+    """Guard loopback trust against DNS rebinding.
+
+    A loopback caller is trusted without a token only when the Host header is a
+    loopback name or one of this machine's LAN addresses, not an arbitrary
+    domain that happens to resolve to 127.0.0.1.
+    """
+
+    hostname = request_hostname(request)
+    if hostname is None:
+        return False
+    if hostname in {"localhost", "127.0.0.1", "::1"}:
+        return True
+    try:
+        if ipaddress.ip_address(hostname).is_loopback:
+            return True
+    except ValueError:
+        pass
+    return hostname in {ip.lower() for ip in lan_ipv4_addresses()}
 
 
 def lease_token(request: Request) -> str | None:
@@ -64,7 +104,7 @@ def _unauthorized(message: str) -> ApiError:
 
 
 def require_agent(request: Request) -> Caller:
-    """Agent (PC) access: API token, or no token at all from loopback."""
+    """Agent (PC) access: API token, or no token from a trusted loopback call."""
 
     token = bearer_token(request.headers.get("authorization"))
     if token is not None:
@@ -73,7 +113,11 @@ def require_agent(request: Request) -> Caller:
             return caller
         raise _unauthorized("invalid API token")
     if is_loopback_host(client_host(request)):
-        return Caller(role="agent", via="loopback")
+        if is_trusted_loopback_host(request):
+            return Caller(role="agent", via="loopback")
+        raise _unauthorized(
+            "API token required: loopback trust needs a localhost or LAN Host header"
+        )
     raise _unauthorized("API token required for callers outside this machine")
 
 
@@ -103,7 +147,11 @@ def require_any(request: Request) -> Caller:
             return caller
         raise _unauthorized("unrecognised API or worker token")
     if is_loopback_host(client_host(request)):
-        return Caller(role="agent", via="loopback")
+        if is_trusted_loopback_host(request):
+            return Caller(role="agent", via="loopback")
+        raise _unauthorized(
+            "API token required: loopback trust needs a localhost or LAN Host header"
+        )
     raise _unauthorized("API token required for callers outside this machine")
 
 

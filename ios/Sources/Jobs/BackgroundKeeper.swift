@@ -14,6 +14,7 @@ final class BackgroundKeeper {
     private var player: AVAudioPlayer?
     private var wantsToRun = false
     private var observers: [NSObjectProtocol] = []
+    private var resumeTask: Task<Void, Never>?
 
     /// True while the silent loop is keeping the app alive in the background.
     var isActive: Bool {
@@ -40,6 +41,15 @@ final class BackgroundKeeper {
                 Task { @MainActor [weak self] in self?.ensureRunning() }
             }
         )
+        observers.append(
+            center.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.ensureRunning() }
+            }
+        )
     }
 
     deinit {
@@ -54,6 +64,8 @@ final class BackgroundKeeper {
 
     func stop() {
         wantsToRun = false
+        resumeTask?.cancel()
+        resumeTask = nil
         player?.stop()
         player = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -93,8 +105,28 @@ final class BackgroundKeeper {
     private func handleInterruption(_ notification: Notification) {
         guard wantsToRun else { return }
         let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-        guard rawType == AVAudioSession.InterruptionType.ended.rawValue else { return }
-        resume()
+        if rawType == AVAudioSession.InterruptionType.began.rawValue {
+            scheduleResumeAttempts()
+        } else if rawType == AVAudioSession.InterruptionType.ended.rawValue {
+            resumeTask?.cancel()
+            resumeTask = nil
+            resume()
+        }
+    }
+
+    /// Some interruptions end without an `.ended` notification reaching the
+    /// app; retry a few times so the silent loop comes back and the worker
+    /// stays online.
+    private func scheduleResumeAttempts() {
+        resumeTask?.cancel()
+        resumeTask = Task { @MainActor [weak self] in
+            for delay in [1.0, 3.0, 8.0, 15.0] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.wantsToRun else { return }
+                if self.isActive { return }
+                self.resume()
+            }
+        }
     }
 
     /// One second of 16-bit mono silence at 8 kHz, wrapped in a WAV header.

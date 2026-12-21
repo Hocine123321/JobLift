@@ -33,8 +33,8 @@ AI agent / render pipeline ── SDK or HTTP ──┐
 ```
 server/                     FastAPI server, Python SDK, examples and tests
   rendernode/               api, workers, jobs, storage, models
-  tests/                    70 protocol/unit/SDK tests
-  examples/                 delegate.py, e2e_live.py, node_agent.mjs
+  tests/                    90 protocol/unit/SDK tests
+  examples/                 delegate.py, web_jobs.py, e2e_live.py, node_agent.mjs
 ios/
   RenderNode.xcodeproj      Xcode project (target RenderNode, app name JobLift)
   Sources/App               app entry point and visual system
@@ -42,8 +42,10 @@ ios/
   Sources/Jobs              worker engine, job runner, history, jobs screen
   Sources/Networking        API client, Bonjour discovery, resumable transfers
   Sources/Encoding          capabilities, validation, pipeline, output verifier
+  Sources/Web               web screenshots, local site server, live viewer
   Sources/Settings          settings, pairing/connection screens
   Resources/Info.plist      Bonjour, local network and ATS configuration
+  Resources/Assets.xcassets App icon
   Tests/                    XCTest unit tests for pure logic
 ```
 
@@ -225,16 +227,22 @@ never simulated.
 - If iOS suspends the app, the worker cannot keep encoding. A short background
   task allows a checkpoint/release; if the process is suspended or killed, the
   server requeues the job when the lease expires. Background encoding is not
-  promised.
-- Thermal `.critical` and low battery release active work; `.serious` stops new
-  leases. The screen-awake setting applies only in the foreground.
+  promised, and a backgrounded or locked iPhone can go offline when iOS stops the
+  silent audio loop; the loop retries briefly after audio interruptions and the
+  CLI shows each worker's last-seen time and why a queued job is waiting.
+- Thermal `.critical` and low battery release active work. `.serious` keeps
+  accepting jobs with a lower bitrate target (adaptive thermal workload). The
+  screen-awake setting applies only in the foreground.
+- Web jobs explain what they wait for (`queue_reason`, `waiting_for_capability`),
+  failed jobs keep their last worker and error fields, and `/api/jobs/{id}/events`
+  exposes the attempt history.
 
 ## Tests and CI
 
 ```bash
 cd server
 pip install -r requirements-dev.txt
-python -m pytest -q          # 85 passed
+python -m pytest -q          # 90 passed
 ```
 
 The iOS tests cover geometry, address normalization, SHA-256, chunk resume and
@@ -307,17 +315,22 @@ or distributing it.
 - **No HDR tone mapping, multi-track audio, multi-source muxing, DRM or
   subtitles.** Unsupported inputs fail with a typed error instead of producing a
   quietly broken file.
-- **Web shots and live view need the app on screen.** `WKWebView` is throttled
-  while its window is off screen, so the page must stay attached to the
-  foreground window; a full-page shot is capped at 16384 pixels and an all-blank
-  shot is rejected as `SHOT_BLANK`. Live view relies on a person tapping
-  Capture; a session with no captures uploads a ZIP with zero shots and says so
-  in `manifest.json`.
+- **Web shots and live view work best with the app in the foreground.**
+  `WKWebView` is throttled or paused when iOS suspends the app or the screen is
+  locked, so a capture can fail with `APP_BACKGROUNDED` or `PAGE_LOAD_TIMEOUT`
+  (the message names the URL, stage and WebKit error). Full-page shots are
+  captured in tiles and capped at 16384 px tall and 64 megapixels; blank or
+  near-blank output is rejected as `SHOT_BLANK`, and JSON/plain-text documents
+  render as readable text on white. `web_shot` loads the page once (no scripted
+  clicks, typing, custom headers or cookies); live view relies on a person
+  tapping Capture, and a session with no captures uploads a ZIP with zero shots
+  and says so in `manifest.json`.
 - **The local server is plain LAN HTTP with no authentication.** It only runs
   while the iPhone app (or its background task) is alive; anyone on the same
   network can open the reported URL, and iOS may end the session when the app is
   suspended or when `serve_seconds` elapses. The phone never opens a public
-  tunnel.
+  tunnel. A running serve job also occupies the single job slot, so other jobs
+  wait until it ends.
 - **No TLS on the LAN.** Tokens protect the API and pairing is LAN-only, but
   traffic is plain HTTP; do not expose the port to the internet.
 - **Quality presets are bitrate targets**, not CRF, because AVFoundation does not
@@ -327,7 +340,9 @@ or distributing it.
 ## Security
 
 - Worker tokens are 256-bit random secrets, stored hashed on the PC and in the
-  Keychain on the phone; agent tokens are separate.
+  Keychain on the phone; agent tokens are separate. Loopback agent calls are
+  trusted without a token only when their `Host` header is localhost, a loopback
+  address or a LAN address of the PC, which blocks DNS rebinding.
 - Pairing codes are one-time, expiring, private-network-only and rate limited.
 - Uploads are size-limited, chunk-indexed, checksum-verified and structurally
   validated; filenames are sanitized and media is addressed by server-generated

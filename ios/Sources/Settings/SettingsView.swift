@@ -75,7 +75,7 @@ struct SettingsView: View {
                             .padding(.bottom, 11)
                         toggleRow(
                             title: "Adaptive thermal workload",
-                            detail: "Lower bitrate and stop accepting work under thermal pressure.",
+                            detail: "Lower bitrate under thermal pressure; stop accepting work only at critical thermal state.",
                             isOn: $settings.adaptiveThermalManagement
                         )
                     }
@@ -164,6 +164,10 @@ struct SettingsView: View {
                             valueRow("Lease", "\(Int(info.leaseSeconds)) s")
                         }
                         valueRow("Worker state", engine.runState.title)
+                        valueRow(
+                            "Background keep-alive",
+                            !settings.backgroundKeepAlive ? "Off" : (engine.backgroundKeepAliveActive ? "Active" : "Inactive")
+                        )
                         valueRow("Thermal state", environment.thermalLabel)
                         if connection.isPaired {
                             Button("Forget this computer") { showForgetAlert = true }

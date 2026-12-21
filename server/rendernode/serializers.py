@@ -41,7 +41,12 @@ def audio_from_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def job_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+def job_to_dict(
+    row: sqlite3.Row | dict[str, Any],
+    *,
+    queue_reason: str | None = None,
+    waiting_for_capability: str | None = None,
+) -> dict[str, Any]:
     """Public job view. Never exposes server paths or lease secrets."""
 
     output_available = bool(row["output_path"]) and row["state"] == "completed"
@@ -62,6 +67,8 @@ def job_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "spec": json_loads(row["spec_json"], {}),
         "output_kind": row["output_kind"],
         "served_url": row["served_url"],
+        "queue_reason": queue_reason,
+        "waiting_for_capability": waiting_for_capability,
         "attempts": row["attempts"],
         "max_attempts": row["max_attempts"],
         "worker_id": row["worker_id"],
@@ -87,6 +94,8 @@ def job_to_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
         "eta_seconds": row["eta_seconds"],
         "uploaded_bytes": row["uploaded_bytes"],
         "output_bytes": row["output_bytes"],
+        "error_code": row["error_code"],
+        "error_message": row["error_message"],
         "error": (
             {"code": row["error_code"], "message": row["error_message"]}
             if row["error_code"]

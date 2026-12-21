@@ -83,7 +83,7 @@ struct DashboardView: View {
         case .idle: return Theme.accent
         case .receiving, .processing, .uploading: return Theme.info
         case .paused: return Theme.warning
-        case .thermalThrottling: return Theme.danger
+        case .thermalThrottling: return Theme.warning
         }
     }
 
@@ -263,8 +263,8 @@ struct DashboardView: View {
     private var pausedExplanation: String {
         if !connection.isPaired { return "Connect to the PC running RenderNode first." }
         if !settings.autoAcceptJobs { return "Automatic job acceptance is off in Settings." }
-        if environment.thermalState == .critical || environment.thermalState == .serious {
-            return "The iPhone is under thermal pressure. The PC keeps the job until the phone cools."
+        if environment.thermalState == .critical {
+            return "The iPhone is at critical thermal state. The PC keeps the job until the phone cools."
         }
         if settings.isBatteryLow(battery: environment.batteryLevel, charging: environment.isCharging) {
             return "Battery is low and the phone is unplugged. Connect power to resume."
@@ -308,7 +308,7 @@ struct DashboardView: View {
                     value: environment.thermalLabel,
                     detail: "iOS thermal state",
                     symbol: environment.thermalSymbol,
-                    tint: environment.thermalState == .critical || environment.thermalState == .serious ? Theme.danger : Theme.textPrimary
+                    tint: environment.thermalState == .critical ? Theme.danger : (environment.thermalState == .serious ? Theme.warning : Theme.textPrimary)
                 ),
                 SystemReading(
                     label: "Battery",
