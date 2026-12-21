@@ -6,6 +6,12 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 _No unreleased changes._
 
+## [0.8.0] - 2026-12-21
+
+### Changed
+
+- Fix web job reliability, diagnostics and auth hardening
+
 ## [0.7.0] - 2026-12-21
 
 ### Changed
