@@ -7,6 +7,8 @@ that are contradictory before they ever reach the queue.
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,12 +21,28 @@ VIDEO_JOB_TYPES = ("transcode", "h264", "hevc", "resize", "bitrate", "mux", "com
 WEB_JOB_TYPES = ("web_shot", "serve", "view")
 JOB_TYPES = VIDEO_JOB_TYPES + WEB_JOB_TYPES
 
-WEB_SHOT_KEYS = ("url", "width", "height", "scale", "wait_ms", "full_page", "format", "quality")
-SERVE_KEYS = ("serve_seconds", "port", "index")
+WEB_SHOT_KEYS = (
+    "url", "width", "height", "scale", "wait_ms", "full_page", "format", "quality",
+    "actions", "headers", "cookies", "capture_console", "capture_network",
+)
+SERVE_KEYS = ("serve_seconds", "port", "index", "token")
 WEB_SHOT_MIN_DIMENSION = 64
 WEB_SHOT_MAX_DIMENSION = 4096
 WEB_SHOT_MAX_EDGE = 8192
 WEB_SHOT_MAX_PIXELS = 64_000_000
+ACTION_TYPES = ("wait", "wait_for_selector", "click", "type", "scroll", "eval")
+ACTION_KEYS = {
+    "wait": {"type", "ms"},
+    "wait_for_selector": {"type", "selector", "timeout_ms"},
+    "click": {"type", "selector"},
+    "type": {"type", "selector", "text"},
+    "scroll": {"type", "x", "y"},
+    "eval": {"type", "script"},
+}
+HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SERVE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+FORBIDDEN_HEADERS = {"host", "content-length", "connection", "cookie", "transfer-encoding"}
 
 
 @dataclass(frozen=True)
@@ -118,6 +136,151 @@ def _with_extension(name: str | None, extension: str, *alternatives: str) -> str
     return name + extension
 
 
+def _selector_value(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise _spec_error(f"{name} must be a string")
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 1024 or "\x00" in cleaned:
+        raise _spec_error(f"{name} must be 1 to 1024 characters without NUL bytes")
+    return cleaned
+
+
+def _normalize_actions(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise _spec_error("spec.actions must be a list")
+    if len(value) > 50:
+        raise _spec_error("spec.actions can contain at most 50 steps")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise _spec_error(f"spec.actions[{index}] must be an object")
+        kind = item.get("type")
+        if kind not in ACTION_TYPES:
+            raise _spec_error(
+                f"spec.actions[{index}].type must be one of {', '.join(ACTION_TYPES)}"
+            )
+        unknown = sorted(set(item) - ACTION_KEYS[kind])
+        if unknown:
+            raise _spec_error(f"unknown spec.actions[{index}] key(s): {', '.join(unknown)}")
+        step: dict[str, Any] = {"type": kind}
+        if kind == "wait":
+            step["ms"] = _int_in_range(item.get("ms"), f"actions[{index}].ms", 0, 60_000)
+        elif kind == "wait_for_selector":
+            step["selector"] = _selector_value(item.get("selector"), f"actions[{index}].selector")
+            step["timeout_ms"] = _int_in_range(
+                item.get("timeout_ms", 5000), f"actions[{index}].timeout_ms", 1, 30_000
+            )
+        elif kind in ("click", "type"):
+            step["selector"] = _selector_value(item.get("selector"), f"actions[{index}].selector")
+            if kind == "type":
+                text = item.get("text")
+                if not isinstance(text, str) or len(text) > 4096:
+                    raise _spec_error(
+                        f"spec.actions[{index}].text must be a string of at most 4096 characters"
+                    )
+                if "\x00" in text or any(
+                    ord(char) < 0x20 and char not in "\n\t" for char in text
+                ):
+                    raise _spec_error(f"spec.actions[{index}].text contains control characters")
+                step["text"] = text
+        elif kind == "scroll":
+            step["x"] = _int_in_range(item.get("x", 0), f"actions[{index}].x", 0, 1_000_000)
+            step["y"] = _int_in_range(item.get("y", 0), f"actions[{index}].y", 0, 1_000_000)
+        elif kind == "eval":
+            script = item.get("script")
+            if not isinstance(script, str) or not script.strip() or len(script) > 8192:
+                raise _spec_error(
+                    f"spec.actions[{index}].script must be a non-empty string of at most 8192 characters"
+                )
+            step["script"] = script
+        normalized.append(step)
+    return normalized
+
+
+def _normalize_headers(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise _spec_error("spec.headers must be an object")
+    if len(value) > 50:
+        raise _spec_error("spec.headers can contain at most 50 headers")
+    normalized: dict[str, str] = {}
+    for key, item in value.items():
+        name = str(key).strip()
+        if not HEADER_NAME_RE.fullmatch(name):
+            raise _spec_error(f"spec.headers has an invalid header name: {name!r}")
+        if name.lower() in FORBIDDEN_HEADERS:
+            raise _spec_error(f"spec.headers cannot set {name}; use cookies or the URL")
+        if (
+            not isinstance(item, str)
+            or len(item) > 1024
+            or any(char in item for char in "\r\n\x00")
+        ):
+            raise _spec_error(
+                f"spec.headers[{name}] must be a single-line string of at most 1024 characters"
+            )
+        normalized[name] = item
+    encoded = json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > 16 * 1024:
+        raise _spec_error("spec.headers is larger than 16 KiB")
+    return normalized
+
+
+def _normalize_cookies(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        raise _spec_error("spec.cookies must be a list")
+    if len(value) > 50:
+        raise _spec_error("spec.cookies can contain at most 50 cookies")
+    normalized: list[dict[str, Any]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            raise _spec_error(f"spec.cookies[{index}] must be an object")
+        unknown = sorted(set(item) - {"name", "value", "domain", "path", "secure"})
+        if unknown:
+            raise _spec_error(f"unknown spec.cookies[{index}] key(s): {', '.join(unknown)}")
+        name = item.get("name")
+        if not isinstance(name, str) or not COOKIE_NAME_RE.fullmatch(name):
+            raise _spec_error(f"spec.cookies[{index}].name is not a valid cookie name")
+        text = item.get("value")
+        if (
+            not isinstance(text, str)
+            or len(text) > 4096
+            or any(char in text for char in "\r\n\x00")
+        ):
+            raise _spec_error(
+                f"spec.cookies[{index}].value must be a single-line string of at most 4096 characters"
+            )
+        domain = item.get("domain")
+        if domain is not None:
+            if (
+                not isinstance(domain, str)
+                or not domain.strip()
+                or len(domain) > 255
+                or any(char.isspace() for char in domain)
+            ):
+                raise _spec_error(f"spec.cookies[{index}].domain is not a valid host")
+            domain = domain.strip().lstrip(".")
+        path = item.get("path", "/")
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or len(path) > 255
+            or any(ord(char) < 0x20 for char in path)
+        ):
+            raise _spec_error(
+                f"spec.cookies[{index}].path must start with / and be at most 255 characters"
+            )
+        secure = _bool_value(item.get("secure", False), f"cookies[{index}].secure")
+        cookie: dict[str, Any] = {
+            "name": name,
+            "value": text,
+            "path": path,
+            "secure": secure,
+        }
+        if domain is not None:
+            cookie["domain"] = domain
+        normalized.append(cookie)
+    return normalized
+
+
 def _normalize_web_shot(req: JobCreateRequest) -> tuple[dict[str, Any], str]:
     spec = dict(req.spec)
     _check_keys(spec, WEB_SHOT_KEYS, "web_shot")
@@ -171,6 +334,22 @@ def _normalize_web_shot(req: JobCreateRequest) -> tuple[dict[str, Any], str]:
     }
     if quality is not None:
         normalized["quality"] = quality
+    if "actions" in spec:
+        actions = _normalize_actions(spec["actions"])
+        if actions:
+            normalized["actions"] = actions
+    if "headers" in spec:
+        headers = _normalize_headers(spec["headers"])
+        if headers:
+            normalized["headers"] = headers
+    if "cookies" in spec:
+        cookies = _normalize_cookies(spec["cookies"])
+        if cookies:
+            normalized["cookies"] = cookies
+    if _bool_value(spec.get("capture_console", False), "capture_console"):
+        normalized["capture_console"] = True
+    if _bool_value(spec.get("capture_network", False), "capture_network"):
+        normalized["capture_network"] = True
     return normalized, ("jpeg" if image_format == "jpeg" else "png")
 
 
@@ -188,11 +367,22 @@ def _normalize_serve(req: JobCreateRequest) -> dict[str, Any]:
     if 0 < port < 1024:
         raise _spec_error("spec.port must be 0 or between 1024 and 65535")
     index = _relative_path(spec.get("index", "index.html"), "spec.index")
-    return {
+    token: str | None = None
+    if "token" in spec:
+        raw_token = spec["token"]
+        if not isinstance(raw_token, str) or not SERVE_TOKEN_RE.fullmatch(raw_token):
+            raise _spec_error(
+                "spec.token must be 8 to 64 characters of letters, digits, _ or -"
+            )
+        token = raw_token
+    normalized = {
         "serve_seconds": int(seconds) if seconds.is_integer() else seconds,
         "port": port,
         "index": index,
     }
+    if token is not None:
+        normalized["token"] = token
+    return normalized
 
 
 def _normalize_view(req: JobCreateRequest) -> dict[str, Any]:

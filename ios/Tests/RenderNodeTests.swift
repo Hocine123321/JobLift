@@ -681,6 +681,130 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertTrue(WebsiteShotRunner.isBlank(nearBlack))
     }
 
+    func testWebShotActionsHeadersAndCookiesValidation() throws {
+        let spec = try WebShotSpec(spec: [
+            "url": .string("https://example.com/"),
+            "actions": .array([
+                .object(["type": .string("wait"), "ms": .number(100)]),
+                .object(["type": .string("wait_for_selector"), "selector": .string("#app")]),
+                .object(["type": .string("click"), "selector": .string("button.go")]),
+                .object([
+                    "type": .string("type"),
+                    "selector": .string("input[name=q]"),
+                    "text": .string("map"),
+                ]),
+                .object(["type": .string("scroll"), "y": .number(200)]),
+                .object(["type": .string("eval"), "script": .string("document.title")]),
+            ]),
+            "headers": .object([
+                "Authorization": .string("Bearer token"),
+                "X-Map": .string("city"),
+            ]),
+            "cookies": .array([
+                .object([
+                    "name": .string("session"),
+                    "value": .string("abc"),
+                    "path": .string("/"),
+                    "secure": .bool(true),
+                ]),
+            ]),
+            "capture_console": .bool(true),
+            "capture_network": .bool(true),
+        ])
+        XCTAssertEqual(spec.actions.map(\.kind), [
+            .wait, .waitForSelector, .click, .type, .scroll, .eval,
+        ])
+        XCTAssertEqual(spec.actions[1].timeoutMilliseconds, 5000)
+        XCTAssertEqual(spec.actions[4].x, 0)
+        XCTAssertEqual(spec.actions[4].y, 200)
+        XCTAssertEqual(spec.headers["X-Map"], "city")
+        XCTAssertEqual(spec.cookies, [
+            WebCookie(name: "session", value: "abc", domain: nil, path: "/", secure: true),
+        ])
+        XCTAssertTrue(spec.captureConsole)
+        XCTAssertTrue(spec.captureNetwork)
+
+        let request = WebsiteShotRunner.makeRequest(spec: spec)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Map"), "city")
+        XCTAssertEqual(request.url?.absoluteString, "https://example.com/")
+
+        func fails(_ value: [String: JSONValue]) -> Bool {
+            do {
+                var full = value
+                full["url"] = .string("https://example.com/")
+                _ = try WebShotSpec(spec: full)
+                return false
+            } catch is JobFailure {
+                return true
+            } catch {
+                return false
+            }
+        }
+        XCTAssertTrue(fails(["actions": .string("click")]))
+        XCTAssertTrue(fails(["actions": .array([.object(["type": .string("tap")])])]))
+        XCTAssertTrue(fails(["actions": .array([
+            .object(["type": .string("click"), "selector": .string("")]),
+        ])]))
+        XCTAssertTrue(fails(["actions": .array([
+            .object(["type": .string("wait"), "ms": .number(-1)]),
+        ])]))
+        XCTAssertTrue(fails(["actions": .array([.object(["type": .string("wait")])])]))
+        XCTAssertTrue(fails(["actions": .array([
+            .object(["type": .string("click"), "selector": .string("#a"), "extra": .number(1)]),
+        ])]))
+        XCTAssertTrue(fails(["actions": .array([
+            .object([
+                "type": .string("type"),
+                "selector": .string("#a"),
+                "text": .number(5),
+            ]),
+        ])]))
+        XCTAssertTrue(fails(["actions": .array([
+            .object(["type": .string("eval"), "script": .string("  ")]),
+        ])]))
+        XCTAssertTrue(fails(["headers": .object(["Host": .string("evil.example")])]))
+        XCTAssertTrue(fails(["headers": .object(["Bad Header": .string("x")])]))
+        XCTAssertTrue(fails(["headers": .object(["X-A": .string("line\nbreak")])]))
+        XCTAssertTrue(fails(["cookies": .array([
+            .object(["name": .string("bad name"), "value": .string("x")]),
+        ])]))
+        XCTAssertTrue(fails(["cookies": .array([
+            .object([
+                "name": .string("a"),
+                "value": .string("x"),
+                "path": .string("relative"),
+            ]),
+        ])]))
+        XCTAssertTrue(fails(["capture_console": .string("yes")]))
+    }
+
+    func testServeSpecTokenValidation() throws {
+        let plain = try ServeSpec(spec: [:])
+        XCTAssertNil(plain.token)
+        let withToken = try ServeSpec(spec: ["token": .string("map-token_1234")])
+        XCTAssertEqual(withToken.token, "map-token_1234")
+        XCTAssertThrowsError(try ServeSpec(spec: ["token": .string("short")]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["token": .string("has space in it")]))
+        XCTAssertThrowsError(try ServeSpec(spec: ["token": .number(12345678)]))
+    }
+
+    func testWebDiagnosticsHelpers() {
+        XCTAssertEqual(WebsiteShotRunner.describeJSON("\"hello\""), "hello")
+        XCTAssertEqual(WebsiteShotRunner.describeJSON("42"), "42")
+        XCTAssertEqual(WebsiteShotRunner.describeJSON("true"), "true")
+        XCTAssertEqual(WebsiteShotRunner.describeJSON("undefined"), "undefined")
+        let huge: [String: JSONValue] = [
+            "url": .string("https://example.com/"),
+            "console": .string(String(repeating: "x", count: 40_000)),
+            "resources": .string(String(repeating: "y", count: 40_000)),
+        ]
+        let bounded = WebsiteShotRunner.boundedDiagnostics(huge)
+        XCTAssertEqual(bounded?["url"], .string("https://example.com/"))
+        XCTAssertNil(bounded?["console"])
+        XCTAssertTrue(WebsiteShotRunner.consoleScript.contains("__jobliftConsole"))
+        XCTAssertTrue(WebsiteShotRunner.resourceScript.contains("performance.getEntriesByType"))
+    }
+
     @MainActor
     func testWebJobSettingsDefaultAndPersist() {
         let suiteName = "rendernode.tests.web.\(UUID().uuidString)"

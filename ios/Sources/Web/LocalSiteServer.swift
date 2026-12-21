@@ -54,6 +54,7 @@ final class LocalSiteServer: @unchecked Sendable {
 
     let root: URL
     let index: String
+    let token: String?
 
     private let queue = DispatchQueue(label: "app.joblift.site-server")
     private var listener: NWListener?
@@ -62,9 +63,10 @@ final class LocalSiteServer: @unchecked Sendable {
     private let stateLock = NSLock()
     private var failure: String?
 
-    init(root: URL, index: String) {
+    init(root: URL, index: String, token: String? = nil) {
         self.root = root.standardizedFileURL
         self.index = index
+        self.token = token
     }
 
     var failureDescription: String? {
@@ -117,7 +119,8 @@ final class LocalSiteServer: @unchecked Sendable {
             }
         }
         let host = LocalSiteServer.lanAddress() ?? "127.0.0.1"
-        guard let url = URL(string: "http://\(host):\(boundPort)/") else {
+        let path = token.map { "/\($0)/" } ?? "/"
+        guard let url = URL(string: "http://\(host):\(boundPort)\(path)") else {
             throw SiteServerError.invalidAddress
         }
         return url
@@ -245,8 +248,25 @@ final class LocalSiteServer: @unchecked Sendable {
             )
             return
         }
+        var requestPath = decoded
+        if let token {
+            let prefix = "/\(token)/"
+            guard decoded.hasPrefix(prefix) else {
+                sendBody(
+                    connection,
+                    status: 401,
+                    reason: "Unauthorized",
+                    body: Data("A valid access token is required.\n".utf8),
+                    contentType: "text/plain; charset=utf-8",
+                    method: method,
+                    path: "/"
+                )
+                return
+            }
+            requestPath = "/" + String(decoded.dropFirst(prefix.count))
+        }
         var safeParts: [String] = []
-        for component in decoded.split(separator: "/", omittingEmptySubsequences: false) {
+        for component in requestPath.split(separator: "/", omittingEmptySubsequences: false) {
             if component.isEmpty || component == "." {
                 continue
             }
@@ -258,7 +278,7 @@ final class LocalSiteServer: @unchecked Sendable {
                     body: Data("Bad request path.\n".utf8),
                     contentType: "text/plain; charset=utf-8",
                     method: method,
-                    path: decoded
+                    path: requestPath
                 )
                 return
             }
@@ -283,7 +303,7 @@ final class LocalSiteServer: @unchecked Sendable {
                 body: Data("Not found.\n".utf8),
                 contentType: "text/plain; charset=utf-8",
                 method: method,
-                path: decoded
+                path: requestPath
             )
             return
         }
@@ -299,7 +319,7 @@ final class LocalSiteServer: @unchecked Sendable {
             AccessLogEntry(
                 at: LocalSiteServer.timestamp(),
                 method: method,
-                path: decoded,
+                path: requestPath,
                 status: 200,
                 bytes: method == "HEAD" ? 0 : Int64(size)
             )

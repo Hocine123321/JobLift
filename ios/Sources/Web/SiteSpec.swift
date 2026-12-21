@@ -227,6 +227,295 @@ enum SiteSpecValidation {
         return cleaned
     }
 
+    static func requiredString(_ value: JSONValue?, name: String) throws -> String {
+        guard let text = value?.stringValue else {
+            throw JobFailure(code: "INVALID_JOB", message: "spec.\(name) must be a string.", retryable: false)
+        }
+        return text
+    }
+
+    static func selectorValue(_ value: JSONValue?, name: String) throws -> String {
+        let text = try requiredString(value, name: name)
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.count <= 1024, !cleaned.contains("\0") else {
+            throw JobFailure(
+                code: "INVALID_JOB",
+                message: "spec.\(name) must be 1 to 1024 characters without NUL bytes.",
+                retryable: false
+            )
+        }
+        return cleaned
+    }
+
+    static func tokenValue(_ value: JSONValue?, name: String) throws -> String? {
+        guard let value else { return nil }
+        guard let text = value.stringValue,
+              text.range(of: #"^[A-Za-z0-9_-]{8,64}$"#, options: .regularExpression) != nil else {
+            throw JobFailure(
+                code: "INVALID_JOB",
+                message: "spec.\(name) must be 8 to 64 characters of letters, digits, _ or -.",
+                retryable: false
+            )
+        }
+        return text
+    }
+
+    static func actionsValue(_ value: JSONValue?) throws -> [WebAction] {
+        guard let value else { return [] }
+        guard let items = value.arrayValue else {
+            throw JobFailure(code: "INVALID_JOB", message: "spec.actions must be a list.", retryable: false)
+        }
+        guard items.count <= 50 else {
+            throw JobFailure(
+                code: "INVALID_JOB",
+                message: "spec.actions can contain at most 50 steps.",
+                retryable: false
+            )
+        }
+        var actions: [WebAction] = []
+        for (index, item) in items.enumerated() {
+            guard let object = item.objectValue else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.actions[\(index)] must be an object.",
+                    retryable: false
+                )
+            }
+            guard let typeText = object["type"]?.stringValue,
+                  let kind = WebActionKind(rawValue: typeText) else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.actions[\(index)].type must be wait, wait_for_selector, click, type, scroll or eval.",
+                    retryable: false
+                )
+            }
+            let allowed: Set<String>
+            switch kind {
+            case .wait: allowed = ["type", "ms"]
+            case .waitForSelector: allowed = ["type", "selector", "timeout_ms"]
+            case .click: allowed = ["type", "selector"]
+            case .type: allowed = ["type", "selector", "text"]
+            case .scroll: allowed = ["type", "x", "y"]
+            case .eval: allowed = ["type", "script"]
+            }
+            let unknown = object.keys.filter { !allowed.contains($0) }.sorted()
+            guard unknown.isEmpty else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "unknown spec.actions[\(index)] key(s): \(unknown.joined(separator: ", ")).",
+                    retryable: false
+                )
+            }
+            switch kind {
+            case .wait:
+                guard object["ms"] != nil else {
+                    throw JobFailure(
+                        code: "INVALID_JOB",
+                        message: "spec.actions[\(index)].ms must be an integer.",
+                        retryable: false
+                    )
+                }
+                let ms = try intValue(
+                    object["ms"], default: 0, name: "actions[\(index)].ms", range: 0...60_000
+                )
+                actions.append(WebAction(
+                    kind: kind, selector: nil, milliseconds: ms, timeoutMilliseconds: nil,
+                    text: nil, x: nil, y: nil, script: nil
+                ))
+            case .waitForSelector:
+                let selector = try selectorValue(object["selector"], name: "actions[\(index)].selector")
+                let timeout = try intValue(
+                    object["timeout_ms"], default: 5000,
+                    name: "actions[\(index)].timeout_ms", range: 1...30_000
+                )
+                actions.append(WebAction(
+                    kind: kind, selector: selector, milliseconds: nil, timeoutMilliseconds: timeout,
+                    text: nil, x: nil, y: nil, script: nil
+                ))
+            case .click:
+                let selector = try selectorValue(object["selector"], name: "actions[\(index)].selector")
+                actions.append(WebAction(
+                    kind: kind, selector: selector, milliseconds: nil, timeoutMilliseconds: nil,
+                    text: nil, x: nil, y: nil, script: nil
+                ))
+            case .type:
+                let selector = try selectorValue(object["selector"], name: "actions[\(index)].selector")
+                let text = try requiredString(object["text"], name: "actions[\(index)].text")
+                guard text.count <= 4096, !text.contains("\0"), !text.unicodeScalars.contains(where: {
+                    $0.value < 0x20 && $0 != "\n" && $0 != "\t"
+                }) else {
+                    throw JobFailure(
+                        code: "INVALID_JOB",
+                        message: "spec.actions[\(index)].text must be at most 4096 characters without control characters.",
+                        retryable: false
+                    )
+                }
+                actions.append(WebAction(
+                    kind: kind, selector: selector, milliseconds: nil, timeoutMilliseconds: nil,
+                    text: text, x: nil, y: nil, script: nil
+                ))
+            case .scroll:
+                let x = try intValue(object["x"], default: 0, name: "actions[\(index)].x", range: 0...1_000_000)
+                let y = try intValue(object["y"], default: 0, name: "actions[\(index)].y", range: 0...1_000_000)
+                actions.append(WebAction(
+                    kind: kind, selector: nil, milliseconds: nil, timeoutMilliseconds: nil,
+                    text: nil, x: x, y: y, script: nil
+                ))
+            case .eval:
+                let script = try requiredString(object["script"], name: "actions[\(index)].script")
+                guard !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      script.count <= 8192 else {
+                    throw JobFailure(
+                        code: "INVALID_JOB",
+                        message: "spec.actions[\(index)].script must be a non-empty string of at most 8192 characters.",
+                        retryable: false
+                    )
+                }
+                actions.append(WebAction(
+                    kind: kind, selector: nil, milliseconds: nil, timeoutMilliseconds: nil,
+                    text: nil, x: nil, y: nil, script: script
+                ))
+            }
+        }
+        return actions
+    }
+
+    static func headersValue(_ value: JSONValue?) throws -> [String: String] {
+        guard let value else { return [:] }
+        guard let object = value.objectValue else {
+            throw JobFailure(code: "INVALID_JOB", message: "spec.headers must be an object.", retryable: false)
+        }
+        guard object.count <= 50 else {
+            throw JobFailure(
+                code: "INVALID_JOB",
+                message: "spec.headers can contain at most 50 headers.",
+                retryable: false
+            )
+        }
+        let forbidden: Set<String> = ["host", "content-length", "connection", "cookie", "transfer-encoding"]
+        var headers: [String: String] = [:]
+        for (key, item) in object {
+            let name = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard name.range(of: #"^[A-Za-z0-9-]{1,64}$"#, options: .regularExpression) != nil else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.headers has an invalid header name: \(name).",
+                    retryable: false
+                )
+            }
+            guard !forbidden.contains(name.lowercased()) else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.headers cannot set \(name); use cookies or the URL.",
+                    retryable: false
+                )
+            }
+            guard let text = item.stringValue, text.count <= 1024,
+                  !text.contains("\r"), !text.contains("\n"), !text.contains("\0") else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.headers[\(name)] must be a single-line string of at most 1024 characters.",
+                    retryable: false
+                )
+            }
+            headers[name] = text
+        }
+        guard let encoded = try? JSONEncoder().encode(headers), encoded.count <= 16 * 1024 else {
+            throw JobFailure(
+                code: "INVALID_JOB",
+                message: "spec.headers is larger than 16 KiB.",
+                retryable: false
+            )
+        }
+        return headers
+    }
+
+    static func cookiesValue(_ value: JSONValue?) throws -> [WebCookie] {
+        guard let value else { return [] }
+        guard let items = value.arrayValue else {
+            throw JobFailure(code: "INVALID_JOB", message: "spec.cookies must be a list.", retryable: false)
+        }
+        guard items.count <= 50 else {
+            throw JobFailure(
+                code: "INVALID_JOB",
+                message: "spec.cookies can contain at most 50 cookies.",
+                retryable: false
+            )
+        }
+        var cookies: [WebCookie] = []
+        for (index, item) in items.enumerated() {
+            guard let object = item.objectValue else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.cookies[\(index)] must be an object.",
+                    retryable: false
+                )
+            }
+            let unknown = object.keys
+                .filter { !["name", "value", "domain", "path", "secure"].contains($0) }
+                .sorted()
+            guard unknown.isEmpty else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "unknown spec.cookies[\(index)] key(s): \(unknown.joined(separator: ", ")).",
+                    retryable: false
+                )
+            }
+            guard let name = object["name"]?.stringValue,
+                  name.range(of: #"^[A-Za-z0-9_.-]{1,64}$"#, options: .regularExpression) != nil else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.cookies[\(index)].name is not a valid cookie name.",
+                    retryable: false
+                )
+            }
+            guard let text = object["value"]?.stringValue, text.count <= 4096,
+                  !text.contains("\r"), !text.contains("\n"), !text.contains("\0") else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.cookies[\(index)].value must be a single-line string of at most 4096 characters.",
+                    retryable: false
+                )
+            }
+            var domain: String?
+            if let rawDomain = object["domain"] {
+                guard let candidate = rawDomain.stringValue else {
+                    throw JobFailure(
+                        code: "INVALID_JOB",
+                        message: "spec.cookies[\(index)].domain is not a valid host.",
+                        retryable: false
+                    )
+                }
+                let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, trimmed.count <= 255,
+                      trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                    throw JobFailure(
+                        code: "INVALID_JOB",
+                        message: "spec.cookies[\(index)].domain is not a valid host.",
+                        retryable: false
+                    )
+                }
+                domain = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
+            }
+            let path = object["path"]?.stringValue ?? "/"
+            guard path.hasPrefix("/"), path.count <= 255,
+                  !path.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "spec.cookies[\(index)].path must start with / and be at most 255 characters.",
+                    retryable: false
+                )
+            }
+            let secure = try boolValue(
+                object["secure"], default: false, name: "cookies[\(index)].secure"
+            )
+            cookies.append(WebCookie(
+                name: name, value: text, domain: domain, path: path, secure: secure
+            ))
+        }
+        return cookies
+    }
+
     static func checkKeys(_ spec: [String: JSONValue], allowed: Set<String>, jobType: String) throws {
         let unknown = spec.keys.filter { !allowed.contains($0) }.sorted()
         guard unknown.isEmpty else {
@@ -248,10 +537,39 @@ enum WebShotFormat: String, Equatable {
     var mediaType: String { self == .png ? "image/png" : "image/jpeg" }
 }
 
+enum WebActionKind: String, Equatable {
+    case wait
+    case waitForSelector = "wait_for_selector"
+    case click
+    case type
+    case scroll
+    case eval
+}
+
+struct WebAction: Equatable {
+    let kind: WebActionKind
+    let selector: String?
+    let milliseconds: Int?
+    let timeoutMilliseconds: Int?
+    let text: String?
+    let x: Int?
+    let y: Int?
+    let script: String?
+}
+
+struct WebCookie: Equatable {
+    let name: String
+    let value: String
+    let domain: String?
+    let path: String
+    let secure: Bool
+}
+
 /// A screenshot request decoded from `spec_json` for a `web_shot` job.
 struct WebShotSpec: Equatable {
     static let allowedKeys: Set<String> = [
         "url", "width", "height", "scale", "wait_ms", "full_page", "format", "quality",
+        "actions", "headers", "cookies", "capture_console", "capture_network",
     ]
     static let maxFullPageHeight = 16_384
     static let maxScaledEdge = 8_192.0
@@ -265,6 +583,11 @@ struct WebShotSpec: Equatable {
     let fullPage: Bool
     let format: WebShotFormat
     let quality: Int
+    let actions: [WebAction]
+    let headers: [String: String]
+    let cookies: [WebCookie]
+    let captureConsole: Bool
+    let captureNetwork: Bool
 
     init(spec: [String: JSONValue]) throws {
         try SiteSpecValidation.checkKeys(spec, allowed: Self.allowedKeys, jobType: "web_shot")
@@ -322,6 +645,15 @@ struct WebShotSpec: Equatable {
                 retryable: false
             )
         }
+        let actions = try SiteSpecValidation.actionsValue(spec["actions"])
+        let headers = try SiteSpecValidation.headersValue(spec["headers"])
+        let cookies = try SiteSpecValidation.cookiesValue(spec["cookies"])
+        let captureConsole = try SiteSpecValidation.boolValue(
+            spec["capture_console"], default: false, name: "capture_console"
+        )
+        let captureNetwork = try SiteSpecValidation.boolValue(
+            spec["capture_network"], default: false, name: "capture_network"
+        )
         self.url = url
         self.width = width
         self.height = height
@@ -330,6 +662,11 @@ struct WebShotSpec: Equatable {
         self.fullPage = fullPage
         self.format = format
         self.quality = quality
+        self.actions = actions
+        self.headers = headers
+        self.cookies = cookies
+        self.captureConsole = captureConsole
+        self.captureNetwork = captureNetwork
     }
 
     var scaledWidth: Int { max(1, Int((Double(width) * scale).rounded())) }
@@ -339,11 +676,12 @@ struct WebShotSpec: Equatable {
 
 /// A LAN site-server request decoded from `spec_json` for a `serve` job.
 struct ServeSpec: Equatable {
-    static let allowedKeys: Set<String> = ["serve_seconds", "port", "index"]
+    static let allowedKeys: Set<String> = ["serve_seconds", "port", "index", "token"]
 
     let serveSeconds: Double
     let port: UInt16?
     let index: String
+    let token: String?
 
     init(spec: [String: JSONValue]) throws {
         try SiteSpecValidation.checkKeys(spec, allowed: Self.allowedKeys, jobType: "serve")
@@ -377,6 +715,7 @@ struct ServeSpec: Equatable {
         self.port = port == 0 ? nil : UInt16(port)
         let rawIndex = try SiteSpecValidation.stringValue(spec["index"], default: "index.html", name: "index")
         self.index = try SiteSpecValidation.relativePath(rawIndex, name: "index")
+        self.token = try SiteSpecValidation.tokenValue(spec["token"], name: "token")
     }
 }
 

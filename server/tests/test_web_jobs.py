@@ -261,7 +261,7 @@ INSERT INTO jobs(
 """
 
 
-def test_migrates_v1_database_to_v2_preserving_jobs(tmp_path):
+def test_migrates_v1_database_to_v3_preserving_jobs(tmp_path):
     path = tmp_path / "legacy.sqlite3"
     connection = sqlite3.connect(str(path))
     try:
@@ -272,7 +272,7 @@ def test_migrates_v1_database_to_v2_preserving_jobs(tmp_path):
 
     db = Database(path)
     db.initialize()
-    assert db.get_meta("schema_version") == "2"
+    assert db.get_meta("schema_version") == "3"
 
     with db.read() as connection:
         row = connection.execute("SELECT * FROM jobs WHERE id = 'legacyjob1'").fetchone()
@@ -309,10 +309,34 @@ def test_migrates_v1_jobs_table_without_schema_version(tmp_path):
 
     db = Database(path)
     db.initialize()
-    assert db.get_meta("schema_version") == "2"
+    assert db.get_meta("schema_version") == "3"
     with db.read() as connection:
         row = connection.execute("SELECT * FROM jobs WHERE id = 'legacyjob1'").fetchone()
         assert row["output_kind"] == "mp4" and row["spec_json"] == "{}"
+        assert row["serve_deadline"] is None and row["serve_stop_requested"] == 0
+
+
+def test_migrates_v2_database_to_v3_adding_serve_columns(tmp_path):
+    path = tmp_path / "v2.sqlite3"
+    db = Database(path)
+    db.initialize()
+    connection = sqlite3.connect(str(path))
+    try:
+        connection.execute("ALTER TABLE jobs DROP COLUMN serve_deadline")
+        connection.execute("ALTER TABLE jobs DROP COLUMN serve_stop_requested")
+        connection.execute("UPDATE meta SET value = '2' WHERE key = 'schema_version'")
+        connection.commit()
+    finally:
+        connection.close()
+
+    db.initialize()
+    assert db.get_meta("schema_version") == "3"
+    with db.read() as connection:
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(jobs)").fetchall()
+        }
+        assert {"serve_deadline", "serve_stop_requested"} <= columns
 
 
 # ---------------------------------------------------------- creation / validation
@@ -472,6 +496,9 @@ def test_view_and_serve_validation(client):
         {"index": "a\\b"},
         {"index": "a//b"},
         {"index": ""},
+        {"token": "short"},
+        {"token": "has space in it"},
+        {"token": 12345678},
         {"extra": 1},
     ]
     for spec in bad_serve_specs:
@@ -622,6 +649,153 @@ def test_failed_job_keeps_worker_and_exposes_errors_and_events(client):
     ]
     assert events[-1]["data"] == {"code": "APP_BACKGROUNDED", "message": message}
     assert events[-1]["at"].endswith("Z")
+
+
+def test_web_shot_actions_headers_and_cookies_validation(client):
+    created = _create(
+        client,
+        {
+            "job_type": "web_shot",
+            "url": PAGE_URL,
+            "spec": {
+                "wait_ms": 10,
+                "actions": [
+                    {"type": "wait", "ms": 100},
+                    {"type": "wait_for_selector", "selector": "#app"},
+                    {"type": "click", "selector": "button.go"},
+                    {"type": "type", "selector": "input[name=q]", "text": "map"},
+                    {"type": "scroll", "y": 200},
+                    {"type": "eval", "script": "document.title"},
+                ],
+                "headers": {"Authorization": "Bearer token", "X-Map": "city"},
+                "cookies": [
+                    {"name": "session", "value": "abc", "path": "/", "secure": True}
+                ],
+                "capture_console": True,
+                "capture_network": True,
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    spec = created.json()["spec"]
+    assert [step["type"] for step in spec["actions"]] == [
+        "wait",
+        "wait_for_selector",
+        "click",
+        "type",
+        "scroll",
+        "eval",
+    ]
+    assert spec["actions"][1]["timeout_ms"] == 5000
+    assert spec["actions"][4] == {"type": "scroll", "x": 0, "y": 200}
+    assert spec["headers"] == {"Authorization": "Bearer token", "X-Map": "city"}
+    assert spec["cookies"] == [
+        {"name": "session", "value": "abc", "path": "/", "secure": True}
+    ]
+    assert spec["capture_console"] is True
+    assert spec["capture_network"] is True
+
+    bad_specs = [
+        {"actions": "click"},
+        {"actions": [{"type": "tap"}]},
+        {"actions": [{"type": "click", "selector": ""}]},
+        {"actions": [{"type": "wait", "ms": -1}]},
+        {"actions": [{"type": "wait", "ms": 60_001}]},
+        {"actions": [{"type": "click", "selector": "#a", "extra": 1}]},
+        {"actions": [{"type": "type", "selector": "#a", "text": 5}]},
+        {"actions": [{"type": "scroll", "x": -1}]},
+        {"actions": [{"type": "eval", "script": "  "}]},
+        {"actions": [{"type": "wait_for_selector", "selector": "#a", "timeout_ms": 30_001}]},
+        {"actions": [{"type": "wait", "ms": 1}] * 51},
+        {"headers": {"Host": "evil.example"}},
+        {"headers": {"Bad Header": "x"}},
+        {"headers": {"X-A": "line\nbreak"}},
+        {"cookies": [{"name": "bad name", "value": "x"}]},
+        {"cookies": [{"name": "a", "value": "x", "path": "relative"}]},
+        {"cookies": [{"name": "a", "value": "x", "extra": True}]},
+        {"capture_console": "yes"},
+        {"capture_network": 1},
+    ]
+    for spec_value in bad_specs:
+        response = _create(
+            client, {"job_type": "web_shot", "url": PAGE_URL, "spec": spec_value}
+        )
+        assert response.status_code == 422, (spec_value, response.text)
+
+
+def test_serve_job_extend_stop_and_diagnostics(client):
+    worker = _web_worker(client, shot=False, serve=True, view=False)
+    zip_upload = upload_input(client, SITE_ZIP, filename="site.zip")
+    created = _create(
+        client, {"job_type": "serve", "input_upload_id": zip_upload["upload_id"]}
+    )
+    assert created.status_code == 201, created.text
+    job = created.json()
+    job_id = job["id"]
+    assert job["serve_deadline"] is None
+    assert job["serve_stop_requested"] is False
+    payload = claim(client, worker)
+    assert payload is not None and payload["id"] == job_id
+    headers = lease_headers(worker, payload)
+    ack = client.post(f"/api/jobs/{job_id}/ack", headers=headers)
+    assert ack.status_code == 200
+
+    early_extend = client.post(f"/api/jobs/{job_id}/serve/extend", json={"seconds": 60})
+    assert early_extend.status_code == 409
+    assert early_extend.json()["error"]["code"] == "NOT_SERVING"
+    early_stop = client.post(f"/api/jobs/{job_id}/serve/stop")
+    assert early_stop.status_code == 409
+
+    served = "http://192.168.1.50:8080/"
+    diagnostics = {"console": [{"level": "error", "message": "boom"}]}
+    progress = client.post(
+        f"/api/jobs/{job_id}/progress",
+        json={
+            "progress": 0.2,
+            "stage": "serving",
+            "stage_progress": 0.2,
+            "served_url": served,
+            "diagnostics": diagnostics,
+        },
+        headers=headers,
+    )
+    assert progress.status_code == 200, progress.text
+    body = progress.json()
+    assert body["serve_deadline"] is not None
+    assert body["serve_stop_requested"] is False
+    deadline1 = client.get(f"/api/jobs/{job_id}").json()["serve_deadline"]
+
+    extended = client.post(f"/api/jobs/{job_id}/serve/extend", json={"seconds": 120})
+    assert extended.status_code == 200, extended.text
+    deadline2 = extended.json()["serve_deadline"]
+    assert deadline2 != deadline1
+    stopped = client.post(f"/api/jobs/{job_id}/serve/stop")
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["serve_stop_requested"] is True
+    follow_up = client.post(
+        f"/api/jobs/{job_id}/progress",
+        json={"progress": 0.4, "stage": "serving", "stage_progress": 0.4},
+        headers=headers,
+    )
+    assert follow_up.status_code == 200
+    assert follow_up.json()["serve_stop_requested"] is True
+
+    events = client.get(f"/api/jobs/{job_id}/events").json()["events"]
+    kinds = [event["event_type"] for event in events]
+    assert "serve_extended" in kinds and "serve_stop_requested" in kinds
+    assert any(
+        event["event_type"] == "diagnostics" and event["data"] == diagnostics
+        for event in events
+    )
+
+    view_job = _create(client, {"job_type": "view", "url": PAGE_URL}).json()
+    assert (
+        client.post(
+            f"/api/jobs/{view_job['id']}/serve/extend", json={"seconds": 60}
+        ).status_code
+        == 422
+    )
+    assert client.post(f"/api/jobs/{view_job['id']}/serve/stop").status_code == 422
 
 
 # ---------------------------------------------------------------- web_shot run
@@ -1054,6 +1228,11 @@ def test_sdk_web_job_methods(live_server, tmp_path):
             wait_ms=500,
             format="jpeg",
             quality=88,
+            actions=[{"type": "click", "selector": "#go"}],
+            headers={"X-Map": "city"},
+            cookies=[{"name": "session", "value": "abc", "path": "/"}],
+            capture_console=True,
+            capture_network=True,
             metadata={"kind": "sdk"},
         )
         assert shot.job_type == "web_shot"
@@ -1062,6 +1241,13 @@ def test_sdk_web_job_methods(live_server, tmp_path):
         assert shot.spec["url"] == PAGE_URL
         assert shot.spec["width"] == 1024 and shot.spec["height"] == 768
         assert shot.spec["scale"] == 2 and shot.spec["quality"] == 88
+        assert shot.spec["actions"] == [{"type": "click", "selector": "#go"}]
+        assert shot.spec["headers"] == {"X-Map": "city"}
+        assert shot.spec["cookies"] == [
+            {"name": "session", "value": "abc", "path": "/", "secure": False}
+        ]
+        assert shot.spec["capture_console"] is True
+        assert shot.spec["capture_network"] is True
         assert shot.served_url is None
         client.delete_job(shot.id)
 
@@ -1085,12 +1271,18 @@ def test_sdk_web_job_methods(live_server, tmp_path):
                 serve_seconds=120,
                 port=8080,
                 index="index.html",
+                token="map-token_1234",
                 metadata={"kind": "sdk"},
             )
             assert serve.job_type == "serve"
             assert serve.output_kind == "json"
             assert serve.output_name == "site-access.json"
-            assert serve.spec == {"serve_seconds": 120, "port": 8080, "index": "index.html"}
+            assert serve.spec == {
+                "serve_seconds": 120,
+                "port": 8080,
+                "index": "index.html",
+                "token": "map-token_1234",
+            }
 
             assert client.wait_for_served_url(serve, timeout=20) == served_url
             result = client.wait(serve.id, timeout=20)

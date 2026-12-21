@@ -4,10 +4,10 @@
 Usage:
     python examples/web_jobs.py shot https://example.com --server http://192.168.1.100:8765 \
         [--width 1280] [--height 800] [--scale 1] [--wait-ms 1500] [--full-page] \
-        [--jpeg] [--quality 85] [--out shot.png]
+        [--jpeg] [--quality 85] [--console] [--network] [--out shot.png]
     python examples/web_jobs.py view https://example.com --server ... [--out shots.zip]
     python examples/web_jobs.py serve site.zip --server ... [--seconds 600] [--port 0] \
-        [--index index.html] [--out access.json] [--watch 0]
+        [--index index.html] [--token TOKEN] [--out access.json] [--watch 0]
 """
 
 from __future__ import annotations
@@ -43,6 +43,8 @@ def main() -> int:
     shot.add_argument("--full-page", action="store_true")
     shot.add_argument("--jpeg", action="store_true")
     shot.add_argument("--quality", type=int, default=None)
+    shot.add_argument("--console", action="store_true", help="report page console messages")
+    shot.add_argument("--network", action="store_true", help="report loaded resources")
     shot.add_argument("--out", type=Path, default=None)
 
     view = sub.add_parser("view", help="browse a page on the phone and capture screenshots")
@@ -54,6 +56,7 @@ def main() -> int:
     serve.add_argument("--seconds", type=int, default=600)
     serve.add_argument("--port", type=int, default=0)
     serve.add_argument("--index", default="index.html")
+    serve.add_argument("--token", default=None, help="serve the site under /TOKEN/ and require it")
     serve.add_argument("--out", type=Path, default=None)
     serve.add_argument("--watch", type=float, default=0.0, help="keep the server up this many seconds, then stop")
 
@@ -70,6 +73,8 @@ def main() -> int:
                 full_page=args.full_page,
                 format="jpeg" if args.jpeg else "png",
                 quality=args.quality if args.jpeg else None,
+                capture_console=args.console,
+                capture_network=args.network,
             )
             result = client.wait(job.id, timeout=args.timeout, dest=args.out)
             print(f"screenshot saved to {result.output_file} ({result.size_bytes} bytes, sha256 {result.sha256})")
@@ -85,14 +90,16 @@ def main() -> int:
             serve_seconds=args.seconds,
             port=args.port,
             index=args.index,
+            token=args.token,
         )
         print(f"job {job.id} queued")
         _print_served(client, job)
         if args.watch > 0:
             print(f"keeping the server up for {args.watch:.0f}s; open the URL above on the PC")
             time.sleep(args.watch)
-            client.cancel(job.id)
-            print(f"job {job.id} canceled")
+            client.stop_serve(job.id)
+            result = client.wait(job.id, timeout=args.timeout, dest=args.out)
+            print(f"access log saved to {result.output_file} ({result.size_bytes} bytes)")
             return 0
         result = client.wait(job.id, timeout=args.timeout, dest=args.out)
         print(f"access log saved to {result.output_file} ({result.size_bytes} bytes)")

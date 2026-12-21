@@ -743,6 +743,15 @@ class JobService:
                 )
             progress_value = min(1.0, max(0.0, float(req.progress)))
             new_state = "uploading" if req.stage == "uploading" else row["state"]
+            serve_deadline = row["serve_deadline"]
+            if row["job_type"] == "serve" and req.served_url is not None and serve_deadline is None:
+                spec = json_loads(row["spec_json"], {})
+                seconds = spec.get("serve_seconds", 600) if isinstance(spec, dict) else 600
+                try:
+                    serve_seconds = float(seconds)
+                except (TypeError, ValueError):
+                    serve_seconds = 600.0
+                serve_deadline = ts + max(10.0, min(3600.0, serve_seconds))
             connection.execute(
                 """
                 UPDATE jobs SET
@@ -753,6 +762,7 @@ class JobService:
                     uploaded_bytes = COALESCE(?, uploaded_bytes),
                     output_bytes = COALESCE(?, output_bytes),
                     served_url = COALESCE(?, served_url),
+                    serve_deadline = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -768,19 +778,67 @@ class JobService:
                     req.uploaded_bytes,
                     req.output_bytes,
                     req.served_url,
+                    serve_deadline,
                     ts,
                     job_id,
                 ),
             )
             if req.served_url is not None and req.served_url != row["served_url"]:
                 add_event(connection, job_id, "served_url", {"url": req.served_url}, at=ts)
+            if req.diagnostics is not None:
+                add_event(connection, job_id, "diagnostics", req.diagnostics, at=ts)
             updated = self._get_or_404(connection, job_id)
             return {
                 "job_id": job_id,
                 "state": updated["state"],
                 "cancel_requested": bool(updated["cancel_requested"]),
                 "lease_expires_at": iso(updated["lease_expires_at"]),
+                "serve_deadline": iso(updated["serve_deadline"]),
+                "serve_stop_requested": bool(updated["serve_stop_requested"]),
             }
+
+    def extend_serve(self, job_id: str, seconds: int) -> sqlite3.Row:
+        ts = now()
+        with self.db.transaction() as connection:
+            row = self._get_or_404(connection, job_id)
+            if row["job_type"] != "serve":
+                raise ApiError(422, "INVALID_JOB", "only serve jobs can be extended")
+            if row["state"] in TERMINAL_STATES:
+                raise ApiError(409, "JOB_FINISHED", "the serve job has already finished")
+            if not row["served_url"]:
+                raise ApiError(409, "NOT_SERVING", "the job has not reported a served URL yet")
+            current = row["serve_deadline"]
+            base = max(ts, float(current)) if current is not None else ts
+            deadline = base + float(seconds)
+            connection.execute(
+                "UPDATE jobs SET serve_deadline = ?, updated_at = ? WHERE id = ?",
+                (deadline, ts, job_id),
+            )
+            add_event(
+                connection,
+                job_id,
+                "serve_extended",
+                {"seconds": int(seconds), "serve_deadline": iso(deadline)},
+                at=ts,
+            )
+            return self._get_or_404(connection, job_id)
+
+    def stop_serve(self, job_id: str) -> sqlite3.Row:
+        ts = now()
+        with self.db.transaction() as connection:
+            row = self._get_or_404(connection, job_id)
+            if row["job_type"] != "serve":
+                raise ApiError(422, "INVALID_JOB", "only serve jobs can be stopped")
+            if row["state"] in TERMINAL_STATES:
+                return row
+            if not row["served_url"]:
+                raise ApiError(409, "NOT_SERVING", "the job has not reported a served URL yet")
+            connection.execute(
+                "UPDATE jobs SET serve_stop_requested = 1, updated_at = ? WHERE id = ?",
+                (ts, job_id),
+            )
+            add_event(connection, job_id, "serve_stop_requested", {}, at=ts)
+            return self._get_or_404(connection, job_id)
 
     def _clear_outputs(self, connection: sqlite3.Connection, job_id: str) -> None:
         rows = connection.execute(
@@ -826,7 +884,8 @@ class JobService:
             UPDATE jobs SET state = 'queued', stage = 'queued', stage_progress = 0, progress = 0,
                 encoded_seconds = NULL, speed = NULL, eta_seconds = NULL, uploaded_bytes = NULL,
                 output_bytes = NULL, output_path = NULL, output_upload_id = NULL, output_size = NULL,
-                output_sha256 = NULL, served_url = NULL, worker_id = NULL, lease_token_hash = NULL,
+                output_sha256 = NULL, served_url = NULL, serve_deadline = NULL,
+                serve_stop_requested = 0, worker_id = NULL, lease_token_hash = NULL,
                 lease_expires_at = NULL, available_at = ?,
                 queue_released = CASE WHEN ? THEN 1 ELSE queue_released END,
                 updated_at = ?

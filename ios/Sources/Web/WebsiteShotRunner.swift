@@ -31,9 +31,12 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
         super.init()
     }
 
-    /// Loads the page, waits `wait_ms`, captures and writes the image to
-    /// `outputURL`. Returns the pixel dimensions of the written image.
-    func capture(to outputURL: URL, progress: @escaping (Double) -> Void) async throws -> (width: Int, height: Int) {
+    /// Loads the page, runs any actions, waits `wait_ms`, captures and writes
+    /// the image to `outputURL`. Returns the pixel dimensions and diagnostics.
+    func capture(
+        to outputURL: URL,
+        progress: @escaping (Double) -> Void
+    ) async throws -> (width: Int, height: Int, diagnostics: [String: JSONValue]?) {
         progressHandler = progress
         defer { cleanup() }
         guard let scene = WebsiteShotRunner.attachedScene() else {
@@ -68,6 +71,16 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
         window.isHidden = false
         self.window = window
 
+        if spec.captureConsole {
+            webView.configuration.userContentController.addUserScript(WKUserScript(
+                source: WebsiteShotRunner.consoleScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            ))
+        }
+        try await applyCookies(webView)
+        let request = WebsiteShotRunner.makeRequest(spec: spec)
+
         progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] _, change in
             let value = change.newValue ?? 0
             Task { @MainActor [weak self] in
@@ -96,11 +109,7 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
                     continuation.resume()
                 } else {
                     loadContinuation = continuation
-                    webView.load(URLRequest(
-                        url: url,
-                        cachePolicy: .reloadIgnoringLocalCacheData,
-                        timeoutInterval: 30
-                    ))
+                    webView.load(request)
                 }
             }
         } onCancel: {
@@ -121,7 +130,11 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
             try await Task.sleep(nanoseconds: UInt64(spec.waitMilliseconds) * 1_000_000)
         }
         try Task.checkCancellation()
-        report(0.6)
+        report(0.55)
+
+        let evalResults = try await runActions(webView)
+        try Task.checkCancellation()
+        report(0.75)
 
         let image: UIImage
         let exactHeight: Bool
@@ -141,19 +154,316 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
             exactHeight = false
         } else {
             let snapshot = try await takeSnapshot(webView)
-            report(0.75)
+            report(0.78)
             image = normalise(snapshot, width: spec.scaledWidth, height: spec.scaledHeight)
             exactHeight = true
         }
         report(0.85)
-        return try await finishCapture(
+        let dimensions = try await finishCapture(
             image: image,
             to: outputURL,
             expectedWidth: spec.scaledWidth,
             expectedHeight: spec.scaledHeight,
             exact: exactHeight
         )
+        let diagnostics = await collectDiagnostics(webView, evalResults: evalResults)
+        return (dimensions.width, dimensions.height, diagnostics)
     }
+
+    // MARK: - Actions, cookies and diagnostics
+
+    nonisolated static func makeRequest(spec: WebShotSpec) -> URLRequest {
+        var request = URLRequest(
+            url: spec.url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: 30
+        )
+        for (name, value) in spec.headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return request
+    }
+
+    private func applyCookies(_ webView: WKWebView) async throws {
+        guard !spec.cookies.isEmpty else { return }
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        let host = spec.url.host ?? ""
+        for item in spec.cookies {
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: item.name,
+                .value: item.value,
+                .path: item.path,
+                .domain: item.domain ?? host,
+            ]
+            if item.secure {
+                properties[.secure] = "TRUE"
+            }
+            guard let cookie = HTTPCookie(properties: properties) else {
+                throw JobFailure(
+                    code: "INVALID_JOB",
+                    message: "The cookie \(item.name) could not be created.",
+                    retryable: false
+                )
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                store.setCookie(cookie) {
+                    continuation.resume()
+                }
+            }
+        }
+    }
+
+    private func runActions(_ webView: WKWebView) async throws -> [String] {
+        guard !spec.actions.isEmpty else { return [] }
+        var evalResults: [String] = []
+        for (index, action) in spec.actions.enumerated() {
+            try Task.checkCancellation()
+            switch action.kind {
+            case .wait:
+                let milliseconds = action.milliseconds ?? 0
+                if milliseconds > 0 {
+                    try await Task.sleep(nanoseconds: UInt64(milliseconds) * 1_000_000)
+                }
+            case .waitForSelector:
+                do {
+                    _ = try await webView.callAsyncJavaScript(
+                        WebsiteShotRunner.waitForSelectorScript,
+                        arguments: [
+                            "selector": action.selector ?? "",
+                            "timeoutMs": action.timeoutMilliseconds ?? 5000,
+                        ],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                } catch {
+                    throw JobFailure(
+                        code: "ACTION_FAILED",
+                        message: "Action \(index + 1) timed out waiting for \(action.selector ?? "selector").",
+                        retryable: false
+                    )
+                }
+            case .click:
+                do {
+                    _ = try await webView.callAsyncJavaScript(
+                        WebsiteShotRunner.clickScript,
+                        arguments: ["selector": action.selector ?? ""],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                } catch {
+                    throw actionFailure(index, error)
+                }
+            case .type:
+                do {
+                    _ = try await webView.callAsyncJavaScript(
+                        WebsiteShotRunner.typeScript,
+                        arguments: [
+                            "selector": action.selector ?? "",
+                            "text": action.text ?? "",
+                        ],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                } catch {
+                    throw actionFailure(index, error)
+                }
+            case .scroll:
+                do {
+                    _ = try await webView.callAsyncJavaScript(
+                        WebsiteShotRunner.scrollScript,
+                        arguments: [
+                            "x": action.x ?? 0,
+                            "y": action.y ?? 0,
+                        ],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                } catch {
+                    throw actionFailure(index, error)
+                }
+            case .eval:
+                do {
+                    let value = try await webView.callAsyncJavaScript(
+                        WebsiteShotRunner.evalScript,
+                        arguments: ["script": action.script ?? ""],
+                        in: nil,
+                        contentWorld: .page
+                    )
+                    if let text = value as? String {
+                        evalResults.append(WebsiteShotRunner.describeJSON(text))
+                    }
+                } catch {
+                    throw JobFailure(
+                        code: "ACTION_FAILED",
+                        message: "Action \(index + 1) eval failed: \(error.localizedDescription)",
+                        retryable: false
+                    )
+                }
+            }
+            report(0.55 + 0.18 * Double(index + 1) / Double(spec.actions.count))
+        }
+        return evalResults
+    }
+
+    private func actionFailure(_ index: Int, _ error: Error) -> JobFailure {
+        JobFailure(
+            code: "ACTION_FAILED",
+            message: "Action \(index + 1) failed: \(error.localizedDescription)",
+            retryable: false
+        )
+    }
+
+    private func collectDiagnostics(
+        _ webView: WKWebView,
+        evalResults: [String]
+    ) async -> [String: JSONValue]? {
+        guard spec.captureConsole || spec.captureNetwork || !evalResults.isEmpty else {
+            return nil
+        }
+        var diagnostics: [String: JSONValue] = [
+            "url": .string(spec.url.absoluteString),
+            "final_url": .string(webView.url?.absoluteString ?? spec.url.absoluteString),
+        ]
+        if let value = try? await webView.evaluateJavaScript("document.title"),
+           let title = value as? String {
+            diagnostics["title"] = .string(String(title.prefix(500)))
+        }
+        if !evalResults.isEmpty {
+            diagnostics["eval"] = .array(evalResults.map { .string(String($0.prefix(1000))) })
+        }
+        if spec.captureConsole,
+           let value = try? await webView.evaluateJavaScript("JSON.stringify(window.__jobliftConsole || [])"),
+           let text = value as? String,
+           let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) {
+            diagnostics["console"] = parsed
+        }
+        if spec.captureNetwork,
+           let value = try? await webView.evaluateJavaScript(WebsiteShotRunner.resourceScript),
+           let text = value as? String,
+           let parsed = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) {
+            diagnostics["resources"] = parsed
+        }
+        return WebsiteShotRunner.boundedDiagnostics(diagnostics)
+    }
+
+    /// Keeps the diagnostics payload under the server's 32 KiB progress limit.
+    nonisolated static func boundedDiagnostics(_ diagnostics: [String: JSONValue]) -> [String: JSONValue]? {
+        func encodedSize(_ value: [String: JSONValue]) -> Int {
+            (try? JSONEncoder().encode(value).count) ?? Int.max
+        }
+        let limit = 30_000
+        var result = diagnostics
+        for key in ["resources", "console", "eval"] {
+            if encodedSize(result) <= limit { break }
+            result.removeValue(forKey: key)
+        }
+        return encodedSize(result) <= limit ? result : nil
+    }
+
+    /// Renders a JSON-encoded JS result as a short plain string.
+    nonisolated static func describeJSON(_ text: String) -> String {
+        if text == "undefined" { return "undefined" }
+        if let value = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)) {
+            switch value {
+            case .string(let string):
+                return String(string.prefix(1000))
+            case .number(let number):
+                return number == number.rounded() ? String(Int(number)) : String(number)
+            case .bool(let flag):
+                return flag ? "true" : "false"
+            case .null:
+                return "null"
+            default:
+                return String(text.prefix(1000))
+            }
+        }
+        return String(text.prefix(1000))
+    }
+
+    static let consoleScript = """
+    (function() {
+        if (window.__jobliftConsole) return;
+        window.__jobliftConsole = [];
+        ['log', 'info', 'warn', 'error'].forEach(function(level) {
+            var original = console[level];
+            console[level] = function() {
+                try {
+                    var args = Array.prototype.slice.call(arguments).map(function(value) {
+                        try { return typeof value === 'string' ? value : JSON.stringify(value); }
+                        catch (error) { return String(value); }
+                    });
+                    window.__jobliftConsole.push({
+                        level: level,
+                        message: args.join(' ').slice(0, 250),
+                        at: Date.now()
+                    });
+                    if (window.__jobliftConsole.length > 40) window.__jobliftConsole.shift();
+                } catch (error) {}
+                return original && original.apply(console, arguments);
+            };
+        });
+    })();
+    """
+
+    static let waitForSelectorScript = """
+    const start = Date.now();
+    while (Date.now() - start <= timeoutMs) {
+        if (document.querySelector(selector)) return true;
+        await new Promise(function(resolve) { setTimeout(resolve, 100); });
+    }
+    throw new Error("selector not found: " + selector);
+    """
+
+    static let clickScript = """
+    const element = document.querySelector(selector);
+    if (!element) throw new Error("no element matches " + selector);
+    element.scrollIntoView({ block: "center" });
+    element.click();
+    return true;
+    """
+
+    static let typeScript = """
+    const element = document.querySelector(selector);
+    if (!element) throw new Error("no element matches " + selector);
+    element.focus();
+    if (element.isContentEditable) {
+        element.textContent = text;
+    } else if ("value" in element) {
+        const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+            : element instanceof HTMLSelectElement ? HTMLSelectElement.prototype
+            : HTMLInputElement.prototype;
+        const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+        if (descriptor && descriptor.set) descriptor.set.call(element, text);
+        else element.value = text;
+    } else {
+        throw new Error("selector does not accept text: " + selector);
+    }
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+    element.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+    """
+
+    static let scrollScript = """
+    window.scrollTo(x, y);
+    return true;
+    """
+
+    static let evalScript = """
+    const value = (0, eval)(script);
+    if (value === undefined) return "undefined";
+    try { return JSON.stringify(value); } catch (error) { return String(value); }
+    """
+
+    static let resourceScript = """
+    JSON.stringify((performance.getEntriesByType('resource') || []).slice(0, 40).map(function(entry) {
+        return {
+            url: String(entry.name || '').slice(0, 250),
+            type: String(entry.initiatorType || ''),
+            duration_ms: Math.round(entry.duration || 0),
+            transfer_bytes: entry.transferSize || 0
+        };
+    }))
+    """
 
     // MARK: - Capture helpers
 

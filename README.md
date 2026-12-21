@@ -33,7 +33,7 @@ AI agent / render pipeline ── SDK or HTTP ──┐
 ```
 server/                     FastAPI server, Python SDK, examples and tests
   rendernode/               api, workers, jobs, storage, models
-  tests/                    90 protocol/unit/SDK tests
+  tests/                    93 protocol/unit/SDK tests
   examples/                 delegate.py, web_jobs.py, e2e_live.py, node_agent.mjs
 ios/
   RenderNode.xcodeproj      Xcode project (target RenderNode, app name JobLift)
@@ -152,21 +152,32 @@ Besides video, the iPhone can take web screenshots, serve a zipped site on the
 LAN and let a person browse a page before capturing it:
 
 - **Screenshot (`web_shot`)**: loads the URL in `WKWebView` on the iPhone, waits
-  for the page to settle, captures a PNG or JPEG (viewport or full page, scale
-  1–3) and uploads it as the job output.
+  for the page to settle, optionally runs scripted actions (`wait`,
+  `wait_for_selector`, `click`, `type`, `scroll`, `eval`), captures a PNG or
+  JPEG (viewport or full page, scale 1–3) and uploads it as the job output. The
+  spec can send request headers and cookies, and opt into console, loaded
+  resource and `eval` diagnostics reported through job progress.
 - **Local server (`serve`)**: extracts an uploaded site `.zip` into the app's
   temporary directory and serves it over LAN HTTP on the iPhone, reporting the
   URL it is listening on (e.g. `http://192.168.1.50:8080/`) through job
-  progress. The access log is uploaded as JSON.
+  progress. With `token` in the spec the site lives under
+  `http://<ip>:<port>/<token>/` and requests outside it get 401. The agent can
+  extend the deadline (`POST /api/jobs/{id}/serve/extend`) or stop the server
+  early (`POST /api/jobs/{id}/serve/stop`); the access log is uploaded as JSON.
 - **View (`view`)**: opens the URL in a viewer on the phone; a person can look
   around and tap Capture to add screenshots, then Done; the job uploads a ZIP
   with `manifest.json` and `shots/NNN.png`.
 
 ```python
-shot = client.submit_web_shot("https://example.com/map", width=1280, height=800, full_page=True)
+shot = client.submit_web_shot(
+    "https://example.com/map", width=1280, height=800, full_page=True,
+    actions=[{"type": "click", "selector": "#satellite"}],
+    headers={"Authorization": "Bearer token"},
+    capture_console=True, capture_network=True,
+)
 png = client.wait(shot.id).output_file
 
-site = client.submit_serve("site.zip", serve_seconds=600)
+site = client.submit_serve("site.zip", serve_seconds=600, token="map-token_1234")
 print("open on the PC:", client.wait_for_served_url(site, timeout=60))
 
 view = client.submit_view("https://example.com/map")
@@ -185,8 +196,9 @@ to iPhones whose reported capabilities include the kind
 - Job spec: codec, resolution, FPS, bitrate/quality, audio mode, hardware
   requirement and contradictions.
 - Web job spec: the cleaned http(s) URL, screenshot viewport/scale/format,
-  serve duration/port/index, and ZIP entry paths (no absolute, `..`, backslash
-  or symlink entries), before the iPhone loads the page or extracts the archive.
+  scripted actions, headers and cookies, serve duration/port/index/token, and
+  ZIP entry paths (no absolute, `..`, backslash or symlink entries), before
+  the iPhone loads the page or extracts the archive.
 - Downloaded size and SHA-256 against the PC's declaration.
 - AVFoundation readability, playability, duration and tracks.
 - Runtime VideoToolbox capability list (H.264/HEVC encode, hardware encode and
@@ -235,14 +247,17 @@ never simulated.
   screen-awake setting applies only in the foreground.
 - Web jobs explain what they wait for (`queue_reason`, `waiting_for_capability`),
   failed jobs keep their last worker and error fields, and `/api/jobs/{id}/events`
-  exposes the attempt history.
+  exposes the attempt history and worker `diagnostics` (console messages,
+  loaded resources, `eval` results, final URL and title). A running `serve` job
+  reports `serve_deadline`, and the agent can extend it or ask for a clean stop
+  (`serve_stop_requested`).
 
 ## Tests and CI
 
 ```bash
 cd server
 pip install -r requirements-dev.txt
-python -m pytest -q          # 90 passed
+python -m pytest -q          # 93 passed
 ```
 
 The iOS tests cover geometry, address normalization, SHA-256, chunk resume and
@@ -321,18 +336,22 @@ or distributing it.
   (the message names the URL, stage and WebKit error). Full-page shots are
   captured in tiles and capped at 16384 px tall and 64 megapixels; blank or
   near-blank output is rejected as `SHOT_BLANK`, and JSON/plain-text documents
-  render as readable text on white. `web_shot` loads the page once (no scripted
-  clicks, typing, custom headers or cookies); live view relies on a person
-  tapping Capture, and a session with no captures uploads a ZIP with zero shots
-  and says so in `manifest.json`.
-- **The local server is plain LAN HTTP with no authentication.** It only runs
-  while the iPhone app (or its background task) is alive; anyone on the same
-  network can open the reported URL, and iOS may end the session when the app is
-  suspended or when `serve_seconds` elapses. The phone never opens a public
-  tunnel. A running serve job also occupies the single job slot, so other jobs
-  wait until it ends.
-- **No TLS on the LAN.** Tokens protect the API and pairing is LAN-only, but
-  traffic is plain HTTP; do not expose the port to the internet.
+  render as readable text on white. Scripted actions run as injected JavaScript
+  in the page (a strict site Content Security Policy can block them), and
+  `eval`/console/resource diagnostics only see what the page exposes to its own
+  script context. Live view relies on a person tapping Capture, and a session
+  with no captures uploads a ZIP with zero shots and says so in `manifest.json`.
+- **The local server is plain LAN HTTP without TLS.** It only runs while the
+  iPhone app (or its background task) is alive; without a `token` anyone on the
+  same network can open the reported URL, while a `token` hides the site under
+  an unguessable path and returns 401 elsewhere (still in clear text). iOS may
+  end the session when the app is suspended or when `serve_seconds` elapses
+  (the agent can extend it with `/serve/extend` or stop it with `/serve/stop`).
+  The phone never opens a public tunnel. A running serve job also occupies the
+  single job slot, so other jobs wait until it ends.
+- **No TLS on the LAN.** Tokens protect the API, pairing is LAN-only and a
+  serve `token` only protects the site's URL path, but traffic is plain HTTP;
+  do not expose the port to the internet.
 - **Quality presets are bitrate targets**, not CRF, because AVFoundation does not
   expose constant-quality video encoding.
 - One input and one active job per iPhone.

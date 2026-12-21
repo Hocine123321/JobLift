@@ -4,7 +4,11 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
-_No unreleased changes._
+### Added
+
+- Scripted `web_shot` actions (`wait`, `wait_for_selector`, `click`, `type`, `scroll`, `eval`), custom request headers and cookies, and opt-in console, network-resource and `eval` diagnostics reported with job progress and stored as job events.
+- `serve` job `token` (the site is served under `/<token>/` and other paths get 401), plus `POST /api/jobs/{id}/serve/extend` and `/serve/stop` controls, with `serve_deadline` and `serve_stop_requested` in progress and job JSON.
+- Server schema v3 with a v2 → v3 migration for the new serve columns; Python SDK `extend_serve`, `stop_serve` and `job_events`.
 
 ## [0.8.0] - 2026-12-21
 

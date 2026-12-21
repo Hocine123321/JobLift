@@ -123,10 +123,12 @@ Agent API:
 | POST | `/api/jobs` | create a job (see below) |
 | GET | `/api/jobs` | `?state=queued,processing&worker_id=&limit=` |
 | GET | `/api/jobs/{id}` | job status |
-| GET | `/api/jobs/{id}/events` | attempt and state history (`created`, `claimed`, `acknowledged`, `requeued`, `failed`, `canceled`, `completed`, …) |
+| GET | `/api/jobs/{id}/events` | attempt and state history (`created`, `claimed`, `acknowledged`, `requeued`, `failed`, `canceled`, `completed`, `diagnostics`, `serve_extended`, …) |
 | GET | `/api/jobs/{id}/wait?timeout=30` | long-poll until terminal state or timeout |
 | POST | `/api/jobs/{id}/cancel` | cancel; active workers see `cancel_requested` |
 | POST | `/api/jobs/{id}/retry` | new queued job with `retry_of` |
+| POST | `/api/jobs/{id}/serve/extend` | `{seconds: 10..3600}`; adds time to a serving `serve` job (returns the job with `serve_deadline`) |
+| POST | `/api/jobs/{id}/serve/stop` | ask a serving `serve` job to stop cleanly; the worker uploads its access log and completes (`serve_stop_requested`) |
 | DELETE | `/api/jobs/{id}` | delete a finished job and its output |
 | GET | `/api/jobs/{id}/output` | completed output bytes, supports `Range`; `409` if not completed, `410` if expired |
 
@@ -190,13 +192,26 @@ and only route to workers whose capabilities say `supports_shot`,
   `jpeg`, default `png`) and `quality` (1–100, default 85, JPEG only; quality
   with `png` is rejected). `output_kind` is `png` or `jpeg`; the default output
   name is `<host>.png` or `<host>.jpg`.
+  `spec` also accepts `actions` (up to 50 steps: `wait {ms}`, `wait_for_selector
+  {selector, timeout_ms?}`, `click {selector}`, `type {selector, text}`, `scroll
+  {x?, y?}`, `eval {script}`), `headers` (up to 50 custom request headers,
+  not Host/Content-Length/Connection/Cookie), `cookies` (up to 50 `{name, value,
+  domain?, path?, secure?}` cookies), and the `capture_console` /
+  `capture_network` booleans. When requested, the worker reports `diagnostics`
+  (final URL, title, console messages, resource timings, eval results) in job
+  progress; the server stores it as a `diagnostics` event (≤ 32 KiB).
 - **`serve`** — serves an uploaded site over LAN HTTP from the iPhone. Requires
   an input upload whose filename ends in `.zip` (the upload is validated as a
   ZIP archive at finalize). `spec` accepts `serve_seconds` (10–3600, default
-  600), `port` (0 or 1024–65535, default 0) and `index` (safe relative path,
-  default `index.html`). The worker reports the URL it is listening on with
-  `served_url` in progress; completion is refused until it does. The access log
-  is uploaded as JSON; the default output name is `<zip-stem>-access.json`.
+  600), `port` (0 or 1024–65535, default 0), `index` (safe relative path,
+  default `index.html`) and `token` (8–64 characters of letters, digits, `_` or
+  `-`). With `token`, the reported `served_url` is
+  `http://<ip>:<port>/<token>/` and requests outside that prefix get `401`.
+  The worker reports the URL it is listening on with `served_url` in progress;
+  completion is refused until it does. The agent can extend the serve deadline
+  (`/serve/extend`) or ask it to stop (`/serve/stop`); the worker sees both in
+  the progress response and stops on its own to upload the access log as JSON;
+  the default output name is `<zip-stem>-access.json`.
 - **`view`** — opens the page on the iPhone for a person to look at and capture.
   `url` is required at the top level and `spec` must be empty. The worker
   uploads a ZIP (`manifest.json` + `shots/NNN.png`, possibly zero shots);
@@ -258,19 +273,29 @@ Other methods: `health()`, `workers()`, `available_worker()`,
 Web jobs:
 
 ```python
-shot = client.submit_web_shot("https://example.com/map", width=1280, height=800,
-                              full_page=True, format="png")
+shot = client.submit_web_shot(
+    "https://example.com/map", width=1280, height=800, full_page=True,
+    actions=[{"type": "click", "selector": "#satellite"}],
+    headers={"Authorization": "Bearer token"},
+    capture_console=True, capture_network=True,
+)
 result = client.wait(shot.id)                 # PNG written to result.output_file
 
-site = client.submit_serve("site.zip", serve_seconds=600, port=0, index="index.html")
-print(client.wait_for_served_url(site, timeout=60))
+site = client.submit_serve("site.zip", serve_seconds=600, port=0,
+                           index="index.html", token="map-token_1234")
+print(client.wait_for_served_url(site, timeout=60))   # http://<ip>:<port>/<token>/
 log = client.wait(site.id).output_file       # access log JSON
 
 view = client.submit_view("https://example.com/map")
 bundle = client.wait(view.id).output_file    # ZIP with manifest.json + shots/NNN.png
 ```
 
-`Job` exposes `job_type`, `spec`, `output_kind`, `served_url` and `output_name`.
+`submit_web_shot` accepts `actions`, `headers`, `cookies`, `capture_console`
+and `capture_network`; `submit_serve` accepts `token`.
+`Job` exposes `job_type`, `spec`, `output_kind`, `served_url`, `serve_deadline`,
+`serve_stop_requested`, `queue_reason`, `waiting_for_capability` and
+`output_name`; `job_events(id)` returns the attempt history, `extend_serve(id,
+seconds)` and `stop_serve(id)` control a running serve job.
 `examples/web_jobs.py` is a command line wrapper around these methods.
 
 Delegation with a local fallback:

@@ -181,9 +181,10 @@ struct ProgressRequest: Codable {
     var uploadedBytes: Int64?
     var outputBytes: Int64?
     var servedUrl: String?
+    var diagnostics: [String: JSONValue]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case progress, stage, speed
+        case progress, stage, speed, diagnostics
         case stageProgress = "stage_progress"
         case encodedSeconds = "encoded_seconds"
         case totalSeconds = "total_seconds"
@@ -199,12 +200,16 @@ struct ProgressResponse: Codable {
     let state: String
     let cancelRequested: Bool
     let leaseExpiresAt: String?
+    let serveDeadline: String?
+    let serveStopRequested: Bool?
 
     enum CodingKeys: String, CodingKey {
         case jobId = "job_id"
         case state
         case cancelRequested = "cancel_requested"
         case leaseExpiresAt = "lease_expires_at"
+        case serveDeadline = "serve_deadline"
+        case serveStopRequested = "serve_stop_requested"
     }
 }
 
@@ -476,6 +481,16 @@ enum JSONValue: Codable, Equatable {
 
     var boolValue: Bool? {
         if case .bool(let value) = self { return value }
+        return nil
+    }
+
+    var arrayValue: [JSONValue]? {
+        if case .array(let value) = self { return value }
+        return nil
+    }
+
+    var objectValue: [String: JSONValue]? {
+        if case .object(let value) = self { return value }
         return nil
     }
 }

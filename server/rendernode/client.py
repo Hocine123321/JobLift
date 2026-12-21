@@ -165,6 +165,15 @@ class Job:
         value = self.raw.get("waiting_for_capability")
         return str(value) if value else None
 
+    @property
+    def serve_deadline(self) -> str | None:
+        value = self.raw.get("serve_deadline")
+        return str(value) if value else None
+
+    @property
+    def serve_stop_requested(self) -> bool:
+        return bool(self.raw.get("serve_stop_requested", False))
+
 
 @dataclass
 class WorkerInfo:
@@ -471,6 +480,11 @@ class RenderNodeClient:
         full_page: bool = False,
         format: str = "png",
         quality: int | None = None,
+        actions: list[dict[str, Any]] | None = None,
+        headers: dict[str, str] | None = None,
+        cookies: list[dict[str, Any]] | None = None,
+        capture_console: bool = False,
+        capture_network: bool = False,
         output_name: str | None = None,
         priority: int = 0,
         metadata: dict[str, Any] | None = None,
@@ -489,6 +503,16 @@ class RenderNodeClient:
         }
         if quality is not None:
             spec["quality"] = int(quality)
+        if actions:
+            spec["actions"] = list(actions)
+        if headers:
+            spec["headers"] = dict(headers)
+        if cookies:
+            spec["cookies"] = list(cookies)
+        if capture_console:
+            spec["capture_console"] = True
+        if capture_network:
+            spec["capture_network"] = True
         payload: dict[str, Any] = {
             "job_type": "web_shot",
             "spec": spec,
@@ -509,6 +533,7 @@ class RenderNodeClient:
         serve_seconds: int = 600,
         port: int = 0,
         index: str = "index.html",
+        token: str | None = None,
         output_name: str | None = None,
         on_upload_progress: Callable[[int, int], None] | None = None,
         priority: int = 0,
@@ -524,14 +549,17 @@ class RenderNodeClient:
             )
         if zip_file is not None:
             input_upload_id = self.upload_input(zip_file, on_progress=on_upload_progress)
+        serve_spec: dict[str, Any] = {
+            "serve_seconds": int(serve_seconds),
+            "port": int(port),
+            "index": index,
+        }
+        if token is not None:
+            serve_spec["token"] = token
         payload: dict[str, Any] = {
             "job_type": "serve",
             "input_upload_id": input_upload_id,
-            "spec": {
-                "serve_seconds": int(serve_seconds),
-                "port": int(port),
-                "index": index,
-            },
+            "spec": serve_spec,
             "priority": int(priority),
             "metadata": metadata or {},
             "max_attempts": int(max_attempts),
@@ -608,6 +636,20 @@ class RenderNodeClient:
         payload = self._json("GET", f"/api/jobs/{job_id}/events")
         events = payload.get("events")
         return list(events) if isinstance(events, list) else []
+
+    def extend_serve(self, job_id: str, seconds: int = 600) -> Job:
+        """Give a running serve job more time; returns the updated job."""
+
+        return Job.from_dict(
+            self._json(
+                "POST", f"/api/jobs/{job_id}/serve/extend", json={"seconds": int(seconds)}
+            )
+        )
+
+    def stop_serve(self, job_id: str) -> Job:
+        """Ask a running serve job to stop and return its access log."""
+
+        return Job.from_dict(self._json("POST", f"/api/jobs/{job_id}/serve/stop"))
 
     def list_jobs(
         self,

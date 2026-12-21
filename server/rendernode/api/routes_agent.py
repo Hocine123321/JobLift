@@ -10,7 +10,7 @@ import anyio
 from fastapi import APIRouter, Depends, Request, Response
 
 from ..errors import ApiError
-from ..schemas import InputUploadInitRequest, JobCreateRequest
+from ..schemas import InputUploadInitRequest, JobCreateRequest, ServeExtendRequest
 from ..security import sanitize_filename
 from ..storage.files import file_stream_response
 from ..storage.media import OUTPUT_MEDIA_TYPES
@@ -173,6 +173,27 @@ def retry_job(request: Request, job_id: str, caller: Caller = Depends(require_an
         if current["worker_id"] not in (None, caller.worker["id"]):
             raise ApiError(403, "FORBIDDEN", "workers can only retry their own jobs")
     job = services.jobs.retry(job_id)
+    return services.jobs.public_job(job)
+
+
+@router.post("/jobs/{job_id}/serve/extend")
+def extend_serve(
+    request: Request,
+    job_id: str,
+    body: ServeExtendRequest,
+    caller: Caller = Depends(require_any),
+) -> dict:
+    services = request.app.state
+    job = services.jobs.extend_serve(job_id, body.seconds)
+    return services.jobs.public_job(job)
+
+
+@router.post("/jobs/{job_id}/serve/stop")
+def stop_serve(
+    request: Request, job_id: str, caller: Caller = Depends(require_any)
+) -> dict:
+    services = request.app.state
+    job = services.jobs.stop_serve(job_id)
     return services.jobs.public_job(job)
 
 

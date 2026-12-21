@@ -13,6 +13,7 @@ struct JobProgressSnapshot: Equatable {
     let uploadedBytes: Int64?
     let outputBytes: Int64?
     let servedUrl: String?
+    var diagnostics: [String: JSONValue]? = nil
 
     func request() -> ProgressRequest {
         ProgressRequest(
@@ -25,7 +26,8 @@ struct JobProgressSnapshot: Equatable {
             etaSeconds: etaSeconds,
             uploadedBytes: uploadedBytes,
             outputBytes: outputBytes,
-            servedUrl: servedUrl
+            servedUrl: servedUrl,
+            diagnostics: diagnostics
         )
     }
 }
@@ -67,6 +69,8 @@ final class JobRunner {
     private var leaseLostNotified = false
     private var lastEncodingSpeed: Double?
     private var activeServedUrl: String?
+    private var serveDeadline: Date?
+    private var serveStopRequested = false
 
     init(
         job: LeaseJob,
@@ -267,11 +271,17 @@ final class JobRunner {
             throw CancellationError()
         }
         let runner = WebsiteShotRunner(spec: spec)
-        let dimensions = try await runner.capture(to: outputURL) { [weak self] fraction in
+        let result = try await runner.capture(to: outputURL) { [weak self] fraction in
             self?.noteWebShot(fraction: fraction)
         }
+        let dimensions = (width: result.width, height: result.height)
         try Task.checkCancellation()
-        offer(snapshot(stage: "verifying", stageProgress: 0.5, overall: 0.88))
+        offer(snapshot(
+            stage: "verifying",
+            stageProgress: 0.5,
+            overall: 0.88,
+            diagnostics: result.diagnostics
+        ))
         let verified = try await verifyImageOutput(
             outputURL: outputURL,
             spec: spec,
@@ -433,7 +443,7 @@ final class JobRunner {
             throw CancellationError()
         }
 
-        let server = LocalSiteServer(root: siteRoot, index: spec.index)
+        let server = LocalSiteServer(root: siteRoot, index: spec.index, token: spec.token)
         defer { server.stop() }
         let startedAt = Date()
         let servedURL: URL
@@ -448,6 +458,7 @@ final class JobRunner {
         }
         let urlText = servedURL.absoluteString
         activeServedUrl = urlText
+        serveDeadline = Date().addingTimeInterval(spec.serveSeconds)
         offer(snapshot(
             stage: "serving",
             stageProgress: 0,
@@ -456,8 +467,7 @@ final class JobRunner {
             servedUrl: urlText
         ))
 
-        let deadline = Date().addingTimeInterval(spec.serveSeconds)
-        while Date() < deadline {
+        while !serveStopRequested {
             try Task.checkCancellation()
             if let failure = server.failureDescription {
                 throw JobFailure(
@@ -466,8 +476,12 @@ final class JobRunner {
                     retryable: false
                 )
             }
+            guard let deadline = serveDeadline else { break }
+            if Date() >= deadline { break }
             let remaining = max(0, deadline.timeIntervalSinceNow)
-            let fraction = min(1, max(0, 1 - remaining / spec.serveSeconds))
+            let elapsed = max(0, Date().timeIntervalSince(startedAt))
+            let total = max(0.001, elapsed + remaining)
+            let fraction = min(1, max(0, elapsed / total))
             offer(snapshot(
                 stage: "serving",
                 stageProgress: fraction,
@@ -703,7 +717,8 @@ final class JobRunner {
         etaSeconds: Double? = nil,
         uploadedBytes: Int64? = nil,
         outputBytes: Int64? = nil,
-        servedUrl: String? = nil
+        servedUrl: String? = nil,
+        diagnostics: [String: JSONValue]? = nil
     ) -> JobProgressSnapshot {
         JobProgressSnapshot(
             stage: stage,
@@ -715,7 +730,8 @@ final class JobRunner {
             etaSeconds: etaSeconds,
             uploadedBytes: uploadedBytes,
             outputBytes: outputBytes,
-            servedUrl: servedUrl ?? activeServedUrl
+            servedUrl: servedUrl ?? activeServedUrl,
+            diagnostics: diagnostics
         )
     }
 
@@ -799,6 +815,12 @@ final class JobRunner {
                 leaseToken: leaseToken,
                 body: snapshot.request()
             )
+            if let deadline = response.serveDeadline {
+                serveDeadline = Format.parseDate(deadline)
+            }
+            if response.serveStopRequested == true {
+                serveStopRequested = true
+            }
             if response.cancelRequested {
                 notifyRemoteCancel()
             }

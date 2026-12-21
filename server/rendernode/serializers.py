@@ -67,6 +67,8 @@ def job_to_dict(
         "spec": json_loads(row["spec_json"], {}),
         "output_kind": row["output_kind"],
         "served_url": row["served_url"],
+        "serve_deadline": iso(row["serve_deadline"]),
+        "serve_stop_requested": bool(row["serve_stop_requested"]),
         "queue_reason": queue_reason,
         "waiting_for_capability": waiting_for_capability,
         "attempts": row["attempts"],

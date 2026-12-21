@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -139,6 +139,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     lease_token_hash TEXT,
     lease_expires_at REAL,
     served_url TEXT,
+    serve_deadline REAL,
+    serve_stop_requested INTEGER NOT NULL DEFAULT 0,
     progress REAL NOT NULL DEFAULT 0,
     stage TEXT NOT NULL DEFAULT 'queued',
     stage_progress REAL NOT NULL DEFAULT 0,
@@ -177,6 +179,7 @@ JOBS_COLUMNS = (
     "input_sha256", "input_mtime_ns", "output_name", "output_kind",
     "output_upload_id", "output_path", "output_size", "output_sha256",
     "worker_id", "lease_token_hash", "lease_expires_at", "served_url",
+    "serve_deadline", "serve_stop_requested",
     "progress", "stage", "stage_progress", "encoded_seconds", "total_seconds",
     "speed", "eta_seconds", "uploaded_bytes", "output_bytes", "error_code",
     "error_message", "cancel_requested", "queue_released", "retry_of",
@@ -222,6 +225,10 @@ def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
             values.append("'mp4'")
         elif column == "served_url":
             values.append("NULL")
+        elif column == "serve_deadline":
+            values.append("NULL")
+        elif column == "serve_stop_requested":
+            values.append("0")
         else:
             values.append(column)
     connection.execute(
@@ -230,9 +237,26 @@ def _migrate_v1_to_v2(connection: sqlite3.Connection) -> None:
     connection.execute("DROP TABLE jobs_v1")
 
 
+def _migrate_v2_to_v3(connection: sqlite3.Connection) -> None:
+    """Add serve-lifetime columns to an existing v2 jobs table."""
+
+    columns = {
+        row["name"]
+        for row in connection.execute("PRAGMA table_info(jobs)").fetchall()
+    }
+    if "serve_deadline" not in columns:
+        connection.execute("ALTER TABLE jobs ADD COLUMN serve_deadline REAL")
+    if "serve_stop_requested" not in columns:
+        connection.execute(
+            "ALTER TABLE jobs ADD COLUMN serve_stop_requested INTEGER NOT NULL DEFAULT 0"
+        )
+
+
 def _migrate(connection: sqlite3.Connection, from_version: int) -> None:
     if from_version < 2:
         _migrate_v1_to_v2(connection)
+    if from_version < 3:
+        _migrate_v2_to_v3(connection)
 
 
 def now() -> float:

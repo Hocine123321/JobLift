@@ -173,6 +173,7 @@ class ProgressRequest(ApiModel):
     uploaded_bytes: int | None = Field(default=None, ge=0)
     output_bytes: int | None = Field(default=None, ge=0)
     served_url: str | None = Field(default=None, max_length=2048)
+    diagnostics: dict[str, Any] | None = None
 
     @field_validator("served_url")
     @classmethod
@@ -180,6 +181,18 @@ class ProgressRequest(ApiModel):
         if value is None:
             return None
         return clean_url(value)
+
+    @field_validator("diagnostics")
+    @classmethod
+    def _check_diagnostics(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if len(value) > 50:
+            raise ValueError("diagnostics can contain at most 50 keys")
+        encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > 32 * 1024:
+            raise ValueError("diagnostics is larger than 32 KiB")
+        return value
 
     @model_validator(mode="after")
     def _check_encoding_fields(self) -> "ProgressRequest":
@@ -191,6 +204,10 @@ class ProgressRequest(ApiModel):
 
 class CompleteRequest(ApiModel):
     output_upload_id: str | None = Field(default=None, max_length=80)
+
+
+class ServeExtendRequest(ApiModel):
+    seconds: int = Field(ge=10, le=3600)
 
 
 class FailRequest(ApiModel):
