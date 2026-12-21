@@ -4,6 +4,10 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
+_No unreleased changes._
+
+## [0.9.0] - 2026-12-21
+
 ### Added
 
 - Scripted `web_shot` actions (`wait`, `wait_for_selector`, `click`, `type`, `scroll`, `eval`), custom request headers and cookies, and opt-in console, network-resource and `eval` diagnostics reported with job progress and stored as job events.
