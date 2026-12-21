@@ -195,8 +195,9 @@ and only route to workers whose capabilities say `supports_shot`,
   `spec` also accepts `actions` (up to 50 steps: `wait {ms}`, `wait_for_selector
   {selector, timeout_ms?}`, `click {selector}`, `type {selector, text}`, `scroll
   {x?, y?}`, `eval {script}`), `headers` (up to 50 custom request headers,
-  not Host/Content-Length/Connection/Cookie), `cookies` (up to 50 `{name, value,
-  domain?, path?, secure?}` cookies), and the `capture_console` /
+  not Host/Content-Length/Connection/Cookie/Transfer-Encoding), `cookies` (up to
+  50 `{name, value, domain?, path?, secure?}` cookies; `domain` is a hostname,
+  with an optional leading `.`), and the `capture_console` /
   `capture_network` booleans. When requested, the worker reports `diagnostics`
   (final URL, title, console messages, resource timings, eval results) in job
   progress; the server stores it as a `diagnostics` event (≤ 32 KiB).
@@ -209,9 +210,11 @@ and only route to workers whose capabilities say `supports_shot`,
   `http://<ip>:<port>/<token>/` and requests outside that prefix get `401`.
   The worker reports the URL it is listening on with `served_url` in progress;
   completion is refused until it does. The agent can extend the serve deadline
-  (`/serve/extend`) or ask it to stop (`/serve/stop`); the worker sees both in
-  the progress response and stops on its own to upload the access log as JSON;
-  the default output name is `<zip-stem>-access.json`.
+  (`/serve/extend`) or ask it to stop (`/serve/stop`) while the job is still
+  serving (`stage: serving`); worker tokens can control only their own serve
+  job. The worker sees both in the progress response and stops on its own to
+  upload the access log as JSON; the default output name is
+  `<zip-stem>-access.json`.
 - **`view`** — opens the page on the iPhone for a person to look at and capture.
   `url` is required at the top level and `spec` must be empty. The worker
   uploads a ZIP (`manifest.json` + `shots/NNN.png`, possibly zero shots);

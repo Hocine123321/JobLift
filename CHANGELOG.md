@@ -4,7 +4,12 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
-_No unreleased changes._
+### Fixed
+
+- `web_shot` cookies reject empty or malformed cookie domains on both the PC and the iPhone, and explicit null cookie paths are rejected consistently; huge `scale` or `serve_seconds` numbers return a validation error instead of a server error.
+- `serve` extend/stop are limited to jobs that are still serving, worker tokens can control only their own serve job, and repeated stop requests no longer add duplicate events.
+- The iPhone access log strips the serve token and query string from rejected methods and malformed paths; huge page heights and large eval numbers no longer crash the worker, and eval results for non-JSON values are reported.
+- A progress response with an unparsable `serve_deadline` no longer clears the worker's local serve deadline.
 
 ## [0.9.0] - 2026-12-21
 

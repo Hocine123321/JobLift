@@ -226,7 +226,7 @@ final class LocalSiteServer: @unchecked Sendable {
                 body: Data("Only GET and HEAD are supported.\n".utf8),
                 contentType: "text/plain; charset=utf-8",
                 method: method,
-                path: rawTarget,
+                path: LocalSiteServer.loggedPath(rawTarget: rawTarget, token: token),
                 extraHeaders: ["Allow: GET, HEAD"]
             )
             return
@@ -244,7 +244,7 @@ final class LocalSiteServer: @unchecked Sendable {
                 body: Data("Bad request path.\n".utf8),
                 contentType: "text/plain; charset=utf-8",
                 method: method,
-                path: rawPath
+                path: LocalSiteServer.loggedPath(rawTarget: rawTarget, token: token)
             )
             return
         }
@@ -428,6 +428,21 @@ final class LocalSiteServer: @unchecked Sendable {
     }
 
     // MARK: - Helpers
+
+    /// The path recorded in the access log: no query string and no serve
+    /// token. Unauthenticated or unparsable targets log as "/".
+    static func loggedPath(rawTarget: String, token: String?) -> String {
+        let rawPath = rawTarget
+            .split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? "/"
+        guard let decoded = rawPath.removingPercentEncoding, decoded.hasPrefix("/") else {
+            return "/"
+        }
+        guard let token else { return decoded }
+        let prefix = "/\(token)/"
+        guard decoded.hasPrefix(prefix) else { return "/" }
+        return "/" + String(decoded.dropFirst(prefix.count))
+    }
 
     static func timestamp(_ date: Date = Date()) -> String {
         let formatter = ISO8601DateFormatter()

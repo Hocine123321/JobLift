@@ -184,7 +184,8 @@ def extend_serve(
     caller: Caller = Depends(require_any),
 ) -> dict:
     services = request.app.state
-    job = services.jobs.extend_serve(job_id, body.seconds)
+    worker_id = caller.worker["id"] if caller.role == "worker" else None
+    job = services.jobs.extend_serve(job_id, body.seconds, worker_id=worker_id)
     return services.jobs.public_job(job)
 
 
@@ -193,7 +194,8 @@ def stop_serve(
     request: Request, job_id: str, caller: Caller = Depends(require_any)
 ) -> dict:
     services = request.app.state
-    job = services.jobs.stop_serve(job_id)
+    worker_id = caller.worker["id"] if caller.role == "worker" else None
+    job = services.jobs.stop_serve(job_id, worker_id=worker_id)
     return services.jobs.public_job(job)
 
 

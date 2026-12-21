@@ -149,7 +149,8 @@ enum SiteSpecValidation {
         guard let number = value.numberValue, number.isFinite, number.rounded() == number else {
             throw JobFailure(code: "INVALID_JOB", message: "spec.\(name) must be an integer.", retryable: false)
         }
-        guard number >= Double(Int.min), number <= Double(Int.max) else {
+        // Double(Int.max) rounds up to 2^63, which Int(_:) cannot hold.
+        guard number >= Double(Int.min), number < Double(Int.max) else {
             throw JobFailure(code: "INVALID_JOB", message: "spec.\(name) is out of range.", retryable: false)
         }
         let integer = Int(number)
@@ -478,7 +479,7 @@ enum SiteSpecValidation {
                 )
             }
             var domain: String?
-            if let rawDomain = object["domain"] {
+            if let rawDomain = object["domain"], rawDomain != .null {
                 guard let candidate = rawDomain.stringValue else {
                     throw JobFailure(
                         code: "INVALID_JOB",
@@ -487,17 +488,31 @@ enum SiteSpecValidation {
                     )
                 }
                 let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleaned = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
                 guard !trimmed.isEmpty, trimmed.count <= 255,
-                      trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+                      cleaned.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$"#,
+                                    options: .regularExpression) != nil else {
                     throw JobFailure(
                         code: "INVALID_JOB",
                         message: "spec.cookies[\(index)].domain is not a valid host.",
                         retryable: false
                     )
                 }
-                domain = trimmed.hasPrefix(".") ? String(trimmed.dropFirst()) : trimmed
+                domain = cleaned
             }
-            let path = object["path"]?.stringValue ?? "/"
+            let path: String
+            if let rawPath = object["path"] {
+                guard let candidate = rawPath.stringValue else {
+                    throw JobFailure(
+                        code: "INVALID_JOB",
+                        message: "spec.cookies[\(index)].path must start with / and be at most 255 characters.",
+                        retryable: false
+                    )
+                }
+                path = candidate
+            } else {
+                path = "/"
+            }
             guard path.hasPrefix("/"), path.count <= 255,
                   !path.unicodeScalars.contains(where: { $0.value < 0x20 }) else {
                 throw JobFailure(

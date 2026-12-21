@@ -797,16 +797,22 @@ class JobService:
                 "serve_stop_requested": bool(updated["serve_stop_requested"]),
             }
 
-    def extend_serve(self, job_id: str, seconds: int) -> sqlite3.Row:
+    def extend_serve(
+        self, job_id: str, seconds: int, *, worker_id: str | None = None
+    ) -> sqlite3.Row:
         ts = now()
         with self.db.transaction() as connection:
             row = self._get_or_404(connection, job_id)
             if row["job_type"] != "serve":
                 raise ApiError(422, "INVALID_JOB", "only serve jobs can be extended")
+            if worker_id is not None and row["worker_id"] not in (None, worker_id):
+                raise ApiError(403, "FORBIDDEN", "workers can only extend their own serve jobs")
             if row["state"] in TERMINAL_STATES:
                 raise ApiError(409, "JOB_FINISHED", "the serve job has already finished")
             if not row["served_url"]:
                 raise ApiError(409, "NOT_SERVING", "the job has not reported a served URL yet")
+            if row["state"] != "processing" or row["stage"] != "serving":
+                raise ApiError(409, "NOT_SERVING", "the job is no longer serving")
             current = row["serve_deadline"]
             base = max(ts, float(current)) if current is not None else ts
             deadline = base + float(seconds)
@@ -823,16 +829,22 @@ class JobService:
             )
             return self._get_or_404(connection, job_id)
 
-    def stop_serve(self, job_id: str) -> sqlite3.Row:
+    def stop_serve(self, job_id: str, *, worker_id: str | None = None) -> sqlite3.Row:
         ts = now()
         with self.db.transaction() as connection:
             row = self._get_or_404(connection, job_id)
             if row["job_type"] != "serve":
                 raise ApiError(422, "INVALID_JOB", "only serve jobs can be stopped")
+            if worker_id is not None and row["worker_id"] not in (None, worker_id):
+                raise ApiError(403, "FORBIDDEN", "workers can only stop their own serve jobs")
             if row["state"] in TERMINAL_STATES:
                 return row
             if not row["served_url"]:
                 raise ApiError(409, "NOT_SERVING", "the job has not reported a served URL yet")
+            if row["state"] != "processing" or row["stage"] != "serving":
+                raise ApiError(409, "NOT_SERVING", "the job is no longer serving")
+            if row["serve_stop_requested"]:
+                return row
             connection.execute(
                 "UPDATE jobs SET serve_stop_requested = 1, updated_at = ? WHERE id = ?",
                 (ts, job_id),

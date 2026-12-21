@@ -815,8 +815,8 @@ final class JobRunner {
                 leaseToken: leaseToken,
                 body: snapshot.request()
             )
-            if let deadline = response.serveDeadline {
-                serveDeadline = Format.parseDate(deadline)
+            if let deadline = response.serveDeadline, let parsed = Format.parseDate(deadline) {
+                serveDeadline = parsed
             }
             if response.serveStopRequested == true {
                 serveStopRequested = true

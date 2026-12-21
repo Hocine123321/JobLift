@@ -704,6 +704,7 @@ final class RenderNodeTests: XCTestCase {
                 .object([
                     "name": .string("session"),
                     "value": .string("abc"),
+                    "domain": .string(".example.com"),
                     "path": .string("/"),
                     "secure": .bool(true),
                 ]),
@@ -719,7 +720,7 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertEqual(spec.actions[4].y, 200)
         XCTAssertEqual(spec.headers["X-Map"], "city")
         XCTAssertEqual(spec.cookies, [
-            WebCookie(name: "session", value: "abc", domain: nil, path: "/", secure: true),
+            WebCookie(name: "session", value: "abc", domain: "example.com", path: "/", secure: true),
         ])
         XCTAssertTrue(spec.captureConsole)
         XCTAssertTrue(spec.captureNetwork)
@@ -775,7 +776,30 @@ final class RenderNodeTests: XCTestCase {
                 "path": .string("relative"),
             ]),
         ])]))
+        XCTAssertTrue(fails(["cookies": .array([
+            .object(["name": .string("a"), "value": .string("x"), "path": .null]),
+        ])]))
+        XCTAssertTrue(fails(["cookies": .array([
+            .object(["name": .string("a"), "value": .string("x"), "domain": .string(".")]),
+        ])]))
+        XCTAssertTrue(fails(["cookies": .array([
+            .object(["name": .string("a"), "value": .string("x"), "domain": .string("bad/host")]),
+        ])]))
+        XCTAssertTrue(fails(["cookies": .array([
+            .object(["name": .string("a"), "value": .string("x"), "domain": .string("bad host")]),
+        ])]))
         XCTAssertTrue(fails(["capture_console": .string("yes")]))
+        XCTAssertTrue(fails(["width": .number(9.223372036854776e18)]))
+        XCTAssertTrue(fails(["actions": .array([
+            .object(["type": .string("wait"), "ms": .number(9.223372036854776e18)]),
+        ])]))
+        let nullDomain = try WebShotSpec(spec: [
+            "url": .string("https://example.com/"),
+            "cookies": .array([
+                .object(["name": .string("a"), "value": .string("x"), "domain": .null]),
+            ]),
+        ])
+        XCTAssertNil(nullDomain.cookies.first?.domain)
     }
 
     func testServeSpecTokenValidation() throws {
@@ -793,6 +817,7 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertEqual(WebsiteShotRunner.describeJSON("42"), "42")
         XCTAssertEqual(WebsiteShotRunner.describeJSON("true"), "true")
         XCTAssertEqual(WebsiteShotRunner.describeJSON("undefined"), "undefined")
+        XCTAssertEqual(WebsiteShotRunner.describeJSON("1e30"), "1e+30")
         let huge: [String: JSONValue] = [
             "url": .string("https://example.com/"),
             "console": .string(String(repeating: "x", count: 40_000)),
@@ -803,6 +828,38 @@ final class RenderNodeTests: XCTestCase {
         XCTAssertNil(bounded?["console"])
         XCTAssertTrue(WebsiteShotRunner.consoleScript.contains("__jobliftConsole"))
         XCTAssertTrue(WebsiteShotRunner.resourceScript.contains("performance.getEntriesByType"))
+    }
+
+    func testSiteServerLoggedPathsStripTokenAndQuery() {
+        let token = "map-token_1234"
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "/\(token)/index.html?x=1", token: token),
+            "/index.html"
+        )
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "/\(token)/", token: token),
+            "/"
+        )
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "/\(token)", token: token),
+            "/"
+        )
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "/\(token)extra/a", token: token),
+            "/"
+        )
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "/a%20b?q=1", token: nil),
+            "/a b"
+        )
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "/%ZZ", token: nil),
+            "/"
+        )
+        XCTAssertEqual(
+            LocalSiteServer.loggedPath(rawTarget: "http://host/x", token: nil),
+            "/"
+        )
     }
 
     @MainActor

@@ -41,6 +41,7 @@ ACTION_KEYS = {
 }
 HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 COOKIE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+COOKIE_DOMAIN_RE = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$")
 SERVE_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 FORBIDDEN_HEADERS = {"host", "content-length", "connection", "cookie", "transfer-encoding"}
 
@@ -250,14 +251,19 @@ def _normalize_cookies(value: Any) -> list[dict[str, Any]]:
             )
         domain = item.get("domain")
         if domain is not None:
+            if not isinstance(domain, str):
+                raise _spec_error(f"spec.cookies[{index}].domain is not a valid host")
+            trimmed_domain = domain.strip()
+            cleaned_domain = (
+                trimmed_domain[1:] if trimmed_domain.startswith(".") else trimmed_domain
+            )
             if (
-                not isinstance(domain, str)
-                or not domain.strip()
-                or len(domain) > 255
-                or any(char.isspace() for char in domain)
+                not trimmed_domain
+                or len(trimmed_domain) > 255
+                or not COOKIE_DOMAIN_RE.fullmatch(cleaned_domain)
             ):
                 raise _spec_error(f"spec.cookies[{index}].domain is not a valid host")
-            domain = domain.strip().lstrip(".")
+            domain = cleaned_domain
         path = item.get("path", "/")
         if (
             not isinstance(path, str)
@@ -303,7 +309,10 @@ def _normalize_web_shot(req: JobCreateRequest) -> tuple[dict[str, Any], str]:
     scale_value = spec.get("scale", 1.0)
     if isinstance(scale_value, bool) or not isinstance(scale_value, (int, float)):
         raise _spec_error("spec.scale must be a number")
-    scale = float(scale_value)
+    try:
+        scale = float(scale_value)
+    except OverflowError:
+        raise _spec_error("spec.scale must be between 1 and 3") from None
     if not 1.0 <= scale <= 3.0:
         raise _spec_error("spec.scale must be between 1 and 3")
     scaled_width = width * scale
@@ -360,7 +369,10 @@ def _normalize_serve(req: JobCreateRequest) -> dict[str, Any]:
     seconds_value = spec.get("serve_seconds", 600)
     if isinstance(seconds_value, bool) or not isinstance(seconds_value, (int, float)):
         raise _spec_error("spec.serve_seconds must be a number")
-    seconds = float(seconds_value)
+    try:
+        seconds = float(seconds_value)
+    except OverflowError:
+        raise _spec_error("spec.serve_seconds must be between 10 and 3600") from None
     if not 10.0 <= seconds <= 3600.0:
         raise _spec_error("spec.serve_seconds must be between 10 and 3600")
     port = _int_in_range(spec.get("port", 0), "port", 0, 65535)

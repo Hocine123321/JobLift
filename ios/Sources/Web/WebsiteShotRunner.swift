@@ -238,7 +238,7 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
                 } catch {
                     throw JobFailure(
                         code: "ACTION_FAILED",
-                        message: "Action \(index + 1) timed out waiting for \(action.selector ?? "selector").",
+                        message: "Action \(index + 1) wait_for_selector failed for \(action.selector ?? "selector"): \(error.localizedDescription)",
                         retryable: false
                     )
                 }
@@ -368,7 +368,12 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
             case .string(let string):
                 return String(string.prefix(1000))
             case .number(let number):
-                return number == number.rounded() ? String(Int(number)) : String(number)
+                if number == number.rounded(),
+                   number >= -9_007_199_254_740_992,
+                   number <= 9_007_199_254_740_991 {
+                    return String(Int(number))
+                }
+                return String(number)
             case .bool(let flag):
                 return flag ? "true" : "false"
             case .null:
@@ -451,7 +456,10 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
     static let evalScript = """
     const value = (0, eval)(script);
     if (value === undefined) return "undefined";
-    try { return JSON.stringify(value); } catch (error) { return String(value); }
+    try {
+        const encoded = JSON.stringify(value);
+        return encoded === undefined ? String(value) : encoded;
+    } catch (error) { return String(value); }
     """
 
     static let resourceScript = """
@@ -629,7 +637,10 @@ final class WebsiteShotRunner: NSObject, WKNavigationDelegate {
         """
         let value = try await webView.evaluateJavaScript(script)
         if let number = value as? NSNumber {
-            return max(0, Int(number.doubleValue.rounded(.up)))
+            let measured = number.doubleValue
+            guard measured.isFinite, measured > 0 else { return spec.height }
+            let limit = Double(Self.maxContentHeight(for: spec) + 1)
+            return max(0, Int(min(measured.rounded(.up), limit)))
         }
         return spec.height
     }

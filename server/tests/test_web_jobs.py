@@ -484,10 +484,22 @@ def test_view_and_serve_validation(client):
     assert custom.json()["spec"]["port"] == 8080
     assert custom.json()["output"]["name"] == "access.json"
 
+    with_token = _create(
+        client,
+        {
+            "job_type": "serve",
+            "input_upload_id": zip_upload["upload_id"],
+            "spec": {"token": "map-token_1234"},
+        },
+    )
+    assert with_token.status_code == 201, with_token.text
+    assert with_token.json()["spec"]["token"] == "map-token_1234"
+
     bad_serve_specs = [
         {"serve_seconds": 5},
         {"serve_seconds": 3601},
         {"serve_seconds": "600"},
+        {"serve_seconds": 10**400},
         {"port": 80},
         {"port": 70000},
         {"port": True},
@@ -669,7 +681,13 @@ def test_web_shot_actions_headers_and_cookies_validation(client):
                 ],
                 "headers": {"Authorization": "Bearer token", "X-Map": "city"},
                 "cookies": [
-                    {"name": "session", "value": "abc", "path": "/", "secure": True}
+                    {
+                        "name": "session",
+                        "value": "abc",
+                        "domain": ".example.com",
+                        "path": "/",
+                        "secure": True,
+                    }
                 ],
                 "capture_console": True,
                 "capture_network": True,
@@ -690,10 +708,29 @@ def test_web_shot_actions_headers_and_cookies_validation(client):
     assert spec["actions"][4] == {"type": "scroll", "x": 0, "y": 200}
     assert spec["headers"] == {"Authorization": "Bearer token", "X-Map": "city"}
     assert spec["cookies"] == [
-        {"name": "session", "value": "abc", "path": "/", "secure": True}
+        {
+            "name": "session",
+            "value": "abc",
+            "domain": "example.com",
+            "path": "/",
+            "secure": True,
+        }
     ]
     assert spec["capture_console"] is True
     assert spec["capture_network"] is True
+
+    null_domain = _create(
+        client,
+        {
+            "job_type": "web_shot",
+            "url": PAGE_URL,
+            "spec": {
+                "cookies": [{"name": "session", "value": "abc", "domain": None}],
+            },
+        },
+    )
+    assert null_domain.status_code == 201, null_domain.text
+    assert "domain" not in null_domain.json()["spec"]["cookies"][0]
 
     bad_specs = [
         {"actions": "click"},
@@ -712,9 +749,15 @@ def test_web_shot_actions_headers_and_cookies_validation(client):
         {"headers": {"X-A": "line\nbreak"}},
         {"cookies": [{"name": "bad name", "value": "x"}]},
         {"cookies": [{"name": "a", "value": "x", "path": "relative"}]},
+        {"cookies": [{"name": "a", "value": "x", "path": None}]},
+        {"cookies": [{"name": "a", "value": "x", "domain": "."}]},
+        {"cookies": [{"name": "a", "value": "x", "domain": "bad/host"}]},
+        {"cookies": [{"name": "a", "value": "x", "domain": "bad host"}]},
+        {"cookies": [{"name": "a", "value": "x", "domain": 5}]},
         {"cookies": [{"name": "a", "value": "x", "extra": True}]},
         {"capture_console": "yes"},
         {"capture_network": 1},
+        {"scale": 10**400},
     ]
     for spec_value in bad_specs:
         response = _create(
@@ -765,6 +808,27 @@ def test_serve_job_extend_stop_and_diagnostics(client):
     assert body["serve_stop_requested"] is False
     deadline1 = client.get(f"/api/jobs/{job_id}").json()["serve_deadline"]
 
+    other_worker = _web_worker(
+        client, shot=False, serve=True, view=False, name="Other iPhone"
+    )
+    forbidden_extend = client.post(
+        f"/api/jobs/{job_id}/serve/extend",
+        json={"seconds": 60},
+        headers=other_worker["headers"],
+    )
+    assert forbidden_extend.status_code == 403
+    forbidden_stop = client.post(
+        f"/api/jobs/{job_id}/serve/stop", headers=other_worker["headers"]
+    )
+    assert forbidden_stop.status_code == 403
+
+    owner_extend = client.post(
+        f"/api/jobs/{job_id}/serve/extend",
+        json={"seconds": 60},
+        headers=worker["headers"],
+    )
+    assert owner_extend.status_code == 200, owner_extend.text
+
     extended = client.post(f"/api/jobs/{job_id}/serve/extend", json={"seconds": 120})
     assert extended.status_code == 200, extended.text
     deadline2 = extended.json()["serve_deadline"]
@@ -772,6 +836,8 @@ def test_serve_job_extend_stop_and_diagnostics(client):
     stopped = client.post(f"/api/jobs/{job_id}/serve/stop")
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["serve_stop_requested"] is True
+    stopped_again = client.post(f"/api/jobs/{job_id}/serve/stop")
+    assert stopped_again.status_code == 200, stopped_again.text
     follow_up = client.post(
         f"/api/jobs/{job_id}/progress",
         json={"progress": 0.4, "stage": "serving", "stage_progress": 0.4},
@@ -782,11 +848,27 @@ def test_serve_job_extend_stop_and_diagnostics(client):
 
     events = client.get(f"/api/jobs/{job_id}/events").json()["events"]
     kinds = [event["event_type"] for event in events]
+    assert kinds.count("serve_stop_requested") == 1
     assert "serve_extended" in kinds and "serve_stop_requested" in kinds
     assert any(
         event["event_type"] == "diagnostics" and event["data"] == diagnostics
         for event in events
     )
+
+    verifying = client.post(
+        f"/api/jobs/{job_id}/progress",
+        json={"progress": 0.9, "stage": "verifying", "stage_progress": 0.5},
+        headers=headers,
+    )
+    assert verifying.status_code == 200
+    not_serving_extend = client.post(
+        f"/api/jobs/{job_id}/serve/extend", json={"seconds": 60}
+    )
+    assert not_serving_extend.status_code == 409
+    assert not_serving_extend.json()["error"]["code"] == "NOT_SERVING"
+    not_serving_stop = client.post(f"/api/jobs/{job_id}/serve/stop")
+    assert not_serving_stop.status_code == 409
+    assert not_serving_stop.json()["error"]["code"] == "NOT_SERVING"
 
     view_job = _create(client, {"job_type": "view", "url": PAGE_URL}).json()
     assert (
