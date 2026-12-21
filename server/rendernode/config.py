@@ -8,7 +8,7 @@ import socket
 from dataclasses import dataclass
 from pathlib import Path
 
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.10.0"
 PROTOCOL_VERSION = 1
 DEFAULT_PORT = 8765
 DEFAULT_CHUNK_SIZE = 4 * 1024 * 1024

@@ -4,6 +4,10 @@ Notable project changes are recorded here. Versions follow Semantic Versioning.
 
 ## [Unreleased]
 
+_No unreleased changes._
+
+## [0.10.0] - 2026-12-21
+
 ### Fixed
 
 - `web_shot` cookies reject empty or malformed cookie domains on both the PC and the iPhone, and explicit null cookie paths are rejected consistently; huge `scale` or `serve_seconds` numbers return a validation error instead of a server error.
